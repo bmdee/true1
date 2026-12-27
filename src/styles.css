@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Montserrat", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Bebas Neue", ui-sans-serif, sans-serif;
+  --color-bg: #f5f5f5;
+  --color-surface: #ffffff;
+  --color-ink: #2a2a2a;
+  --color-muted: #6b6b6b;
+  --color-line: #dfdfdf;
+  --color-forest: #457a00;
+  --color-forest-2: #00ab6d;
+  --color-gold: #0927eb;
+  --color-gold-2: #0927eb;
+  --color-danger: #8a3a32;
+  --color-ok: #00ab6d;
+  --radius: 0.5rem;
+}
+
+@layer base {
+  html, body { min-height: 100%; }
+  body {
+    margin: 0;
+    background: var(--color-bg);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    line-height: 1.5;
+  }
+  button:not(:disabled), [role="button"]:not(:disabled) { cursor: pointer; }
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    letter-spacing: 0.04em;
+    font-weight: 400;
+  }
+}
+
+@layer components {
+  .field {
+    display: block;
+    width: 100%;
+    border-radius: 0.4rem;
+    border: 1px solid var(--color-line);
+    background: #ffffff;
+    color: var(--color-ink);
+    padding: 0.55rem 0.75rem;
+    font: inherit;
+  }
+  .card {
+    border-radius: 0.5rem;
+    border: 1px solid var(--color-line);
+    background: #ffffff;
+    padding: 1rem 1.1rem;
+  }
+  .btn-primary {
+    border-radius: 0.4rem;
+    background: var(--color-forest);
+    color: #ffffff;
+    padding: 0.6rem 1rem;
+    font: inherit;
+    font-weight: 600;
+    min-height: 2.75rem;
+  }
+  .btn-primary:hover { filter: brightness(0.92); }
+  .btn-ghost {
+    border-radius: 0.4rem;
+    border: 1px solid var(--color-line);
+    background: #ffffff;
+    color: var(--color-ink);
+    padding: 0.5rem 0.85rem;
+    font: inherit;
+    min-height: 2.75rem;
+  }
+}
+
+@layer utilities {
+  .num { font-variant-numeric: tabular-nums; font-family: var(--font-sans); }
+}

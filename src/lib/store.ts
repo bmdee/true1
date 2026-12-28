@@ -41,6 +41,8 @@ import { addCycle, clockMinutes, plusDays, SLA, type Job, type JobLine, type Ret
 
 interface Actions {
   signIn: (email: string, password: string) => string | null;
+  enterAsOwner: (name: string, email: string) => string | null;
+  enterAsClient: (retainerId: string) => string | null;
   signOut: () => void;
   setAsOf: (date: string) => void;
   addUser: (user: Omit<StaffUser, "id">) => string | null;
@@ -281,6 +283,31 @@ export const useBooks = create<BooksState & Actions>()(
         }
         return "No active account with that email.";
       },
+      enterAsOwner: (name, email) => {
+        const key = email.trim().toLowerCase();
+        if (!key) return "That account has no email address.";
+        let user = get().users.find((u) => u.email.toLowerCase() === key);
+        if (!user) {
+          user = {
+            id: uid("u"),
+            name: name.trim() || "Owner",
+            email: email.trim(),
+            role: "administrator",
+            active: true,
+            password: uid("pw"),
+          };
+          set({ users: [...get().users, user] });
+        }
+        if (!user.active) return "No active account with that email.";
+        set({ sessionUserId: user.id, sessionClientId: null });
+        return null;
+      },
+      enterAsClient: (retainerId) => {
+        const retainer = get().retainers.find((row) => row.id === retainerId && row.status !== "ended");
+        if (!retainer) return "That client sign-in is no longer active.";
+        set({ sessionUserId: null, sessionClientId: retainer.id });
+        return null;
+      },
       signOut: () => set({ sessionUserId: null, sessionClientId: null }),
       setAsOf: (asOf) => set({ asOf }),
       addUser: (user) => {
@@ -474,25 +501,26 @@ export const useBooks = create<BooksState & Actions>()(
           const emp = normalizeEmployee(raw);
           if (emp.status === "exited" && (!emp.exitDate || emp.exitDate <= date)) continue;
           if (!(emp.monthlyGross > 0)) continue;
-          const p = payrollSplit(emp.monthlyGross);
+          const p = payrollSplit(emp.monthlyGross, emp.pensionEnrolled);
           staff += emp.monthlyGross + p.pensionEr;
           cash += p.net;
           pension += p.pensionEe + p.pensionEr;
           paye += p.paye;
         }
         if (!(staff > 0)) return "No active employees with pay to run.";
+        const lines = [
+          { account: "5200", debit: staff, credit: 0 },
+          { account: get().banks[0]?.accountCode ?? "1000", debit: 0, credit: cash },
+        ];
+        if (pension) lines.push({ account: "2300", debit: 0, credit: pension });
+        if (paye) lines.push({ account: "2200", debit: 0, credit: paye });
         return get().postJournal({
           date,
           ref: `PAY-${month}`,
           narration: "Monthly payroll run",
           source: "payroll",
           cashFlow: "operating",
-          lines: [
-            { account: "5200", debit: staff, credit: 0 },
-            { account: get().banks[0]?.accountCode ?? "1000", debit: 0, credit: cash },
-            { account: "2300", debit: 0, credit: pension },
-            { account: "2200", debit: 0, credit: paye },
-          ],
+          lines,
         });
       },
       updateNote: (id, body) => set({ notes: get().notes.map((n) => (n.id === id ? { ...n, body } : n)) }),

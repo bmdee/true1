@@ -165,6 +165,7 @@ export interface Employee {
   pfa: string;
   rsaPin: string;
   healthInsurance: string;
+  pensionEnrolled: boolean;
   annualRent: number;
   rentEvidenceName: string;
   rentEvidenceData: string;
@@ -231,6 +232,7 @@ export function normalizeEmployee(raw: Partial<Employee> & { name?: string; mont
     pfa: raw.pfa ?? "",
     rsaPin: raw.rsaPin ?? "",
     healthInsurance: raw.healthInsurance ?? "",
+    pensionEnrolled: raw.pensionEnrolled ?? Boolean(raw.pfa || raw.rsaPin),
     annualRent: Number(raw.annualRent) || 0,
     rentEvidenceName: raw.rentEvidenceName ?? "",
     rentEvidenceData: raw.rentEvidenceData ?? "",
@@ -297,6 +299,7 @@ export function emptyEmployeeDraft(): EmployeeDraft {
     pfa: "",
     rsaPin: "",
     healthInsurance: "",
+    pensionEnrolled: false,
     annualRent: 0,
     rentEvidenceName: "",
     rentEvidenceData: "",
@@ -619,9 +622,9 @@ export function annualPaye(chargeableAnnual: number): number {
   return Math.round(tax);
 }
 
-export function payrollSplit(monthlyGross: number) {
-  const pensionEe = Math.round(monthlyGross * 0.08);
-  const pensionEr = Math.round(monthlyGross * 0.1);
+export function payrollSplit(monthlyGross: number, pensionEnrolled = false) {
+  const pensionEe = pensionEnrolled ? Math.round(monthlyGross * 0.08) : 0;
+  const pensionEr = pensionEnrolled ? Math.round(monthlyGross * 0.1) : 0;
   const chargeableAnnual = (monthlyGross - pensionEe) * 12;
   const paye = Math.round(annualPaye(chargeableAnnual) / 12);
   const net = monthlyGross - pensionEe - paye;

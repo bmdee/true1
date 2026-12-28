@@ -100,7 +100,7 @@ export function Payroll({ role }: { role: Role }) {
   return (
     <section className="space-y-4">
       <h2 className="font-display text-3xl">Payroll</h2>
-      <p className="text-sm text-muted">Employee numbers are assigned in order, starting at EMP-0001. Pension is 8% employee and 10% employer. PAYE uses the working annual bands. A salary change or reassignment keeps the earlier record.</p>
+      <p className="text-sm text-muted">Employee numbers are assigned in order, starting at EMP-0001. Pension is optional: 8% employee and 10% employer only when the employee is enrolled. Health insurance is optional. PAYE uses the working annual bands. A salary change or reassignment keeps the earlier record.</p>
       {editable && openId !== "new" && (
         <button className="btn-primary" onClick={() => { setOpenId("new"); setMsg(null); }}>Add employee</button>
       )}
@@ -149,7 +149,7 @@ export function Payroll({ role }: { role: Role }) {
           </thead>
           <tbody>
             {employees.filter((employee) => employee.status === "active" && employee.monthlyGross > 0).map((employee) => {
-              const pay = payrollSplit(employee.monthlyGross);
+              const pay = payrollSplit(employee.monthlyGross, employee.pensionEnrolled);
               return (
                 <tr key={employee.id} className="border-t border-line">
                   <td className="py-2">{employee.employeeNo} {employeeDisplayName(employee)}</td>
@@ -266,18 +266,26 @@ function EmployeeForm({ title, employeeNo, draft, lockJobPay = false, onCancel, 
       )}
       <Field label="Account name"><input className="field mt-1" value={form.accountName} onChange={(e) => patch({ accountName: e.target.value })} /></Field>
       <Field label="Account number"><input className="field mt-1" inputMode="numeric" value={form.accountNumber} onChange={(e) => patch({ accountNumber: e.target.value })} /></Field>
-      <Field label="Pension fund administrator">
-        <select className="field mt-1" value={PENSION_ADMINISTRATORS.includes(form.pfa) || form.pfa === "" ? form.pfa : "Other"} onChange={(e) => patch({ pfa: e.target.value })}>
-          <option value="">Select</option>
-          {PENSION_ADMINISTRATORS.map((pfa) => <option key={pfa}>{pfa}</option>)}
-          <option>Other</option>
-        </select>
-      </Field>
-      {(form.pfa === "Other" || (form.pfa && !PENSION_ADMINISTRATORS.includes(form.pfa))) && (
-        <Field label="PFA name"><input className="field mt-1" value={pfaOther} onChange={(e) => setPfaOther(e.target.value)} /></Field>
+      <label className="flex items-center gap-2 text-sm sm:col-span-2">
+        <input type="checkbox" checked={form.pensionEnrolled} onChange={(e) => patch({ pensionEnrolled: e.target.checked })} />
+        Enrolled in pension (optional). Leave this off if no contribution is due.
+      </label>
+      {form.pensionEnrolled && (
+        <>
+          <Field label="Pension fund administrator">
+            <select className="field mt-1" value={PENSION_ADMINISTRATORS.includes(form.pfa) || form.pfa === "" ? form.pfa : "Other"} onChange={(e) => patch({ pfa: e.target.value })}>
+              <option value="">Select</option>
+              {PENSION_ADMINISTRATORS.map((pfa) => <option key={pfa}>{pfa}</option>)}
+              <option>Other</option>
+            </select>
+          </Field>
+          {(form.pfa === "Other" || (form.pfa && !PENSION_ADMINISTRATORS.includes(form.pfa))) && (
+            <Field label="PFA name"><input className="field mt-1" value={pfaOther} onChange={(e) => setPfaOther(e.target.value)} /></Field>
+          )}
+          <Field label="RSA PIN (optional)"><input className="field mt-1" value={form.rsaPin} onChange={(e) => patch({ rsaPin: e.target.value })} /></Field>
+        </>
       )}
-      <Field label="RSA PIN"><input className="field mt-1" value={form.rsaPin} onChange={(e) => patch({ rsaPin: e.target.value })} /></Field>
-      <Field label="Health insurance number(s)" className="sm:col-span-2"><input className="field mt-1" value={form.healthInsurance} onChange={(e) => patch({ healthInsurance: e.target.value })} /></Field>
+      <Field label="Health insurance number (optional)" className="sm:col-span-2"><input className="field mt-1" value={form.healthInsurance} onChange={(e) => patch({ healthInsurance: e.target.value })} /></Field>
       <Field label="Annual rent paid (₦)"><input className="field mt-1" type="number" min={0} value={form.annualRent || ""} onChange={(e) => patch({ annualRent: Number(e.target.value) })} /></Field>
       <Field label="Rent relief evidence">
         <input className="field mt-1" type="file" accept="image/*,application/pdf" onChange={(e) => {
@@ -343,6 +351,7 @@ function EmployeeEditor({
               pfa: draft.pfa,
               rsaPin: draft.rsaPin,
               healthInsurance: draft.healthInsurance,
+              pensionEnrolled: draft.pensionEnrolled,
               annualRent: draft.annualRent,
               rentEvidenceName: draft.rentEvidenceName,
               rentEvidenceData: draft.rentEvidenceData,

@@ -1,5 +1,5 @@
 import { naira, type PosSale, type StockItem } from "@/lib/ledger";
-import { PAPER, buildTextPdf, companyLines, downloadPdf, printDocument, sendDocument } from "@/lib/invoice-pdf";
+import { buildStatementPdf, companyLines, downloadPdf, printReport, sendDocument, type ReportSection } from "@/lib/invoice-pdf";
 import { useBooks } from "@/lib/store";
 import { useState } from "react";
 
@@ -203,21 +203,23 @@ function build(id: RetailReportId, items: StockItem[], sales: PosSale[], receipt
   return { lines, rows };
 }
 
-function ReportActions({ title, filename, lines }: { title: string; filename: string; lines: string[] }) {
+function ReportActions({ title, filename, sections }: { title: string; filename: string; sections: ReportSection[] }) {
   const company = useBooks((s) => s.company);
   const [to, setTo] = useState("");
   const [note, setNote] = useState<string | null>(null);
-  const body = [...companyLines(company), "", title, ...lines];
-  const file = () => buildTextPdf(body, PAPER.a4);
+  const header = companyLines(company);
+  const file = () => buildStatementPdf(header, title, sections);
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <button className="btn-ghost" type="button" onClick={() => setNote(printDocument(title, body, "a4") ?? "Opening the print dialog.")}>Print</button>
-      <button className="btn-ghost" type="button" onClick={() => downloadPdf(file(), filename)}>Download</button>
-      <input className="field w-56" type="email" placeholder="Send to" value={to} onChange={(e) => setTo(e.target.value)} />
-      <button className="btn-primary" type="button" onClick={() => {
-        void sendDocument(file(), filename, { to, subject: `${title} from ${company.name}`, body: title }).then(setNote).catch(() => setNote("Could not open sharing. Download the PDF instead."));
-      }}>Send</button>
-      {note && <p className="w-full text-sm">{note}</p>}
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <button className="btn-ghost" type="button" onClick={() => setNote(printReport(title, header, sections) ?? "Opening the print dialog.")}>Print</button>
+        <button className="btn-ghost" type="button" onClick={() => downloadPdf(file(), filename)}>Download</button>
+        <input className="field w-56" type="email" placeholder="Send to" value={to} onChange={(e) => setTo(e.target.value)} />
+        <button className="btn-primary" type="button" onClick={() => {
+          void sendDocument(file(), filename, { to, subject: `${title} from ${company.name}`, body: title }).then(setNote).catch(() => setNote("Could not open sharing. Download the PDF instead."));
+        }}>Send</button>
+      </div>
+      {note && <p className="text-sm">{note}</p>}
     </div>
   );
 }
@@ -234,13 +236,19 @@ export function RetailReport({ id, onBack }: { id: RetailReportId; onBack: () =>
     amount: journal.lines.find((line) => line.account === "1200")?.debit ?? 0,
   }));
   const report = build(spec.id, items, sales, receipts);
+  const sections: ReportSection[] = [{
+    heading: spec.detail,
+    rows: report.rows.length
+      ? report.rows.map((row) => ({ label: row.title, detail: row.detail, value: row.amount }))
+      : [{ label: report.lines.find((line) => line.trim()) || "Nothing to show yet.", value: "" }],
+  }];
   return (
     <section className="space-y-4">
       <button className="btn-ghost" onClick={onBack}>All reports</button>
       <h2 className="font-display text-3xl">{spec.title}</h2>
       <p className="text-sm text-muted">{spec.detail}</p>
-      <ReportActions title={spec.title} filename={`${spec.id}.pdf`} lines={report.lines} />
-      {report.rows.length === 0 && <p className="text-sm text-muted">{report.lines[0]}</p>}
+      <ReportActions title={spec.title} filename={`${spec.id}.pdf`} sections={sections} />
+      {report.rows.length === 0 && <p className="text-sm text-muted">{report.lines.find((line) => line.trim())}</p>}
       {report.rows.map((row) => (
         <article key={`${row.title}-${row.detail}`} className="card flex justify-between gap-3 text-sm">
           <span>{row.title}<span className="block text-xs text-muted">{row.detail}</span></span>

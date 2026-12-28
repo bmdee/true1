@@ -23,7 +23,10 @@ import {
   accountTotals,
   assetDepreciation,
   can,
+  employeeDisplayName,
   naira,
+  normalizeEmployee,
+  payrollSplit,
   installPrivileges,
   profit,
   sumType,
@@ -36,17 +39,19 @@ import {
   type Role,
   type VatClass,
 } from "@/lib/ledger";
-import { useBooks } from "@/lib/store";
+import { replaceBooks, useBooks } from "@/lib/store";
 import { Payroll } from "@/components/payroll-staff";
 import { NewInvoice } from "@/components/new-invoice";
 import { Inventory, PointOfSale } from "@/components/stock";
 import { ClientPortal, ServiceDesk } from "@/components/desk";
 import { RETAIL_REPORTS, RetailReport, type RetailReportId } from "@/components/stock-reports";
-import { useCurrentUserState } from "@/lib/auth/use-current-user";
+import { useCurrentUser, useCurrentUserState } from "@/lib/auth/use-current-user";
+import { authEnabled, signOut as leaveAccount } from "@/lib/auth/client";
 import { UserButton } from "@/lib/auth/gates";
-import { HostedBackup, HostedSync, useHost } from "@/components/hosted-sync";
+import { HostedBackup, HostedSync, PortalSync, keepOwnerSession, useHost } from "@/components/hosted-sync";
 import { HostLogin } from "@/components/host-login";
-import { buildInvoicePdf, companyLines, downloadPdf, emailInvoice, invoiceLines, PAPER, buildTextPdf, printDocument, sendDocument } from "@/lib/invoice-pdf";
+import { loadPortalSession } from "@/lib/portal";
+import { buildInvoicePdf, companyLines, downloadPdf, emailInvoice, invoiceLines, buildStatementPdf, printReport, sendDocument, type ReportSection } from "@/lib/invoice-pdf";
 
 type View =
   | "home"
@@ -131,10 +136,57 @@ const FONTS = [
 
 export function BooksApp() {
   const { user, isPending } = useCurrentUserState();
-  if (isPending) {
+  const [gate, setGate] = useState<"wait" | "owner" | "client" | "missing">("wait");
+  const enterAsClient = useBooks((s) => s.enterAsClient);
+  useEffect(() => {
+    if (!user) return;
+    let cancel = false;
+    setGate("wait");
+    void loadPortalSession()
+      .then((result) => {
+        if (cancel) return;
+        if (!result.portal) {
+          setGate("owner");
+          return;
+        }
+        if (!result.payload) {
+          setGate("missing");
+          return;
+        }
+        const parsed = JSON.parse(result.payload) as { sessionUserId?: string | null };
+        keepOwnerSession(parsed.sessionUserId ?? null);
+        replaceBooks(JSON.parse(result.payload));
+        setGate(enterAsClient(result.retainerId) ? "missing" : "client");
+      })
+      .catch(() => {
+        if (!cancel) setGate("owner");
+      });
+    return () => {
+      cancel = true;
+    };
+  }, [user, enterAsClient]);
+  if (isPending || (user && gate === "wait")) {
     return <main className="grid min-h-screen place-items-center text-sm text-muted">Opening your books…</main>;
   }
   if (!user) return <HostLogin />;
+  if (gate === "missing") {
+    return (
+      <main className="mx-auto max-w-lg space-y-4 px-6 py-16">
+        <h1 className="font-display text-4xl">Sign-in is not ready</h1>
+        <p className="text-sm text-muted">This email is a retainer client, but the books have not been saved for that sign-in yet. Open the business account, save the retainer again, then try this email.</p>
+        <button className="btn-primary" type="button" onClick={() => void leaveAccount("/")}>Sign out</button>
+      </main>
+    );
+  }
+  if (gate === "client") {
+    return (
+      <>
+        <ThemeBridge />
+        <PortalSync />
+        <ClientPortal />
+      </>
+    );
+  }
   return (
     <>
       <ThemeBridge />
@@ -183,8 +235,11 @@ function Login() {
   const users = useBooks((s) => s.users);
   const company = useBooks((s) => s.company);
   const signIn = useBooks((s) => s.signIn);
-  const [email, setEmail] = useState(users[0]?.email ?? "");
-  const [password, setPassword] = useState("firstlight");
+  const enterAsOwner = useBooks((s) => s.enterAsOwner);
+  const hosted = useCurrentUser();
+  const ownerEmail = authEnabled && hosted && !hosted.isDevFallback ? hosted.primaryEmail : null;
+  const [email, setEmail] = useState(ownerEmail ?? users[0]?.email ?? "");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   return (
@@ -195,26 +250,44 @@ function Login() {
           {company.logoDataUrl ? (
             <img src={company.logoDataUrl} alt="" className="mt-6 h-16 w-auto max-w-[220px] object-contain" />
           ) : null}
-          <h1 className="font-display mt-6 max-w-md text-6xl leading-none text-forest">Books that stay in balance.</h1>
+          <h1 className="font-display mt-6 max-w-md text-6xl leading-none text-forest">Hassle-free bookkeeping</h1>
           <p className="mt-4 max-w-md text-muted">
             Double-entry ledger in Naira, with statements, payroll, fixed assets and the Nigerian tax rules that start on 1 January 2027.
           </p>
         </div>
-        <p className="text-sm text-muted">Staff use a work email. Clients use the email on their retainer. There is no public registration.</p>
+        <p className="text-sm text-muted">Staff sign in here. Retainer clients use the sign-in page before this one.</p>
       </section>
       <section className="flex items-center px-6 py-12">
         <form
           className="mx-auto w-full max-w-md space-y-4"
           onSubmit={(e) => {
             e.preventDefault();
+            const typed = email.trim().toLowerCase();
+            if (ownerEmail && typed === ownerEmail.toLowerCase()) {
+              setError(enterAsOwner(hosted?.displayName || "Owner", ownerEmail));
+              return;
+            }
             setError(signIn(email, password));
           }}
         >
           <h2 className="font-display text-3xl">Sign in</h2>
-          <p className="text-sm text-muted">Demo password for every seeded account is <span className="text-ink">firstlight</span>.</p>
+          {ownerEmail && (
+            <button
+              className="btn-primary w-full"
+              type="button"
+              onClick={() => setError(enterAsOwner(hosted?.displayName || "Owner", ownerEmail))}
+            >
+              Continue as {ownerEmail}
+            </button>
+          )}
+          {ownerEmail && (
+            <p className="text-sm text-muted">
+              That is the account you created. It opens the books as administrator. Use the form below only for another staff member or a client.
+            </p>
+          )}
           <label className="block text-sm">
             Email
-            <input className="field mt-1" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <input className="field mt-1" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
           </label>
           <label className="block text-sm">
             Password
@@ -222,22 +295,25 @@ function Login() {
           </label>
           {error && <p className="text-sm text-danger">{error}</p>}
           <button className="btn-primary w-full" type="submit">Enter the ledger</button>
-          <div className="grid gap-2 pt-2">
-            {users.filter((u) => u.active).map((u) => (
-              <button
-                key={u.id}
-                type="button"
-                className="flex items-center justify-between rounded-lg border border-line bg-surface px-3 py-2 text-left text-sm hover:border-forest"
-                onClick={() => {
-                  setEmail(u.email);
-                  setPassword("firstlight");
-                }}
-              >
-                <span>{u.name}</span>
-                <span className="text-muted">{ROLE_LABEL[u.role]}</span>
-              </button>
-            ))}
-          </div>
+          <details className="text-sm">
+            <summary className="cursor-pointer text-muted">Other staff already on these books</summary>
+            <div className="mt-2 grid gap-2">
+              {users.filter((u) => u.active).map((u) => (
+                <button
+                  key={u.id}
+                  type="button"
+                  className="flex items-center justify-between rounded-lg border border-line bg-surface px-3 py-2 text-left text-sm hover:border-forest"
+                  onClick={() => {
+                    setEmail(u.email);
+                    setPassword(u.email.toLowerCase() === ownerEmail?.toLowerCase() ? "" : "firstlight");
+                  }}
+                >
+                  <span>{u.name}</span>
+                  <span className="text-muted">{ROLE_LABEL[u.role]}</span>
+                </button>
+              ))}
+            </div>
+          </details>
         </form>
       </section>
     </main>
@@ -1179,29 +1255,48 @@ function Tax({ role }: { role: Role }) {
   );
 }
 
-function ReportActions({ title, filename, lines }: { title: string; filename: string; lines: string[] }) {
+function ReportActions({ title, filename, sections }: { title: string; filename: string; sections: ReportSection[] }) {
   const company = useBooks((s) => s.company);
   const [to, setTo] = useState("");
   const [note, setNote] = useState<string | null>(null);
-  const body = [...companyLines(company), "", title, ...lines];
-  const file = () => buildTextPdf(body, PAPER.a4);
+  const header = companyLines(company);
+  const file = () => buildStatementPdf(header, title, sections);
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <button className="btn-ghost" type="button" onClick={() => setNote(printDocument(title, body, "a4") ?? "Opening the print dialog.")}>Print</button>
-      <button className="btn-ghost" type="button" onClick={() => downloadPdf(file(), filename)}>Download</button>
-      <input className="field w-56" type="email" placeholder="Send to" value={to} onChange={(e) => setTo(e.target.value)} />
-      <button
-        className="btn-primary"
-        type="button"
-        onClick={() => {
-          void sendDocument(file(), filename, { to, subject: `${title} from ${company.name}`, body: title })
-            .then(setNote)
-            .catch(() => setNote("Could not open sharing. Download the PDF instead."));
-        }}
-      >
-        Send
-      </button>
-      {note && <p className="w-full text-sm">{note}</p>}
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <button className="btn-ghost" type="button" onClick={() => setNote(printReport(title, header, sections) ?? "Opening the print dialog.")}>Print</button>
+        <button className="btn-ghost" type="button" onClick={() => downloadPdf(file(), filename)}>Download</button>
+        <input className="field w-56" type="email" placeholder="Send to" value={to} onChange={(e) => setTo(e.target.value)} />
+        <button
+          className="btn-primary"
+          type="button"
+          onClick={() => {
+            void sendDocument(file(), filename, { to, subject: `${title} from ${company.name}`, body: title })
+              .then(setNote)
+              .catch(() => setNote("Could not open sharing. Download the PDF instead."));
+          }}
+        >
+          Send
+        </button>
+      </div>
+      {note && <p className="text-sm">{note}</p>}
+      <div className="card">
+        <h3 className="font-display text-2xl">{title}</h3>
+        {company.logoDataUrl ? <img src={company.logoDataUrl} alt="" className="mt-2 h-10 w-auto object-contain" /> : null}
+        <p className="text-sm">{company.name}</p>
+        <p className="text-sm text-muted">{header.filter((line) => line !== company.name).join(" · ")}</p>
+        {sections.map((section) => (
+          <div key={section.heading || title} className="mt-4">
+            {section.heading && <p className="text-xs tracking-wide uppercase text-muted">{section.heading}</p>}
+            {section.rows.map((row, index) => (
+              <div key={`${section.heading}-${index}`} className={`flex justify-between gap-4 border-b border-line py-2 text-sm ${row.strong ? "font-medium" : ""}`}>
+                <span>{row.label}{row.detail ? <span className="block text-xs font-normal text-muted">{row.detail}</span> : null}</span>
+                <span className="num">{row.value}</span>
+              </div>
+            ))}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
@@ -1215,6 +1310,10 @@ function Reports({ role }: { role: Role }) {
   const stockOn = modules.inventory;
   const asOf = useBooks((s) => s.asOf);
   const banks = useBooks((s) => s.banks);
+  const employees = useBooks((s) => s.employees);
+  const claims = useBooks((s) => s.claims);
+  const fixedAssets = useBooks((s) => s.assets);
+  const users = useBooks((s) => s.users);
   const [which, setWhich] = useState<"bs" | "pl" | "cf" | "eq">("bs");
   const [menu, setMenu] = useState("menu");
   if (!can(role, "reports")) return <section><h2 className="font-display text-3xl">Reports</h2><Locked /></section>;
@@ -1227,7 +1326,15 @@ function Reports({ role }: { role: Role }) {
   const books = [
     { id: "statements", title: "Financial statements", detail: "Balance sheet, profit or loss, cash flow and changes in equity" },
     ...(modules.sales ? [{ id: "sales", title: "Sales", detail: "Invoices raised and the amounts still sitting in receivables until paid" }] : []),
+    ...(modules.purchases ? [{ id: "purchases", title: "Purchases", detail: "Supplier bills posted to the ledger" }] : []),
+    ...(modules.claims ? [{ id: "expenses", title: "Expense claims", detail: "Staff claims, whether still waiting or already posted" }] : []),
+    ...(modules.banking ? [{ id: "banking", title: "Cash and bank", detail: "Balances on each cash and bank account" }] : []),
+    ...(modules.ledger ? [{ id: "trial", title: "Trial balance", detail: "Every account with a balance, debits beside credits" }] : []),
+    ...(modules.ledger ? [{ id: "journals", title: "Journals", detail: "Every entry posted to the ledger" }] : []),
+    ...(modules.assets ? [{ id: "assets", title: "Fixed assets", detail: "Cost, depreciation to date and carrying amount" }] : []),
+    ...(modules.payroll ? [{ id: "payroll", title: "Payroll", detail: "Gross pay, optional pension, PAYE and net for each employee" }] : []),
     ...(modules.tax ? [{ id: "vat", title: "VAT", detail: "Output VAT charged on invoices and till sales" }] : []),
+    ...(modules.tax || modules.payroll ? [{ id: "statutory", title: "Tax and statutory", detail: "VAT, withholding tax, PAYE and pension still to remit" }] : []),
   ];
   if (menu === "menu") {
     return (
@@ -1267,22 +1374,238 @@ function Reports({ role }: { role: Role }) {
         <ReportActions
           title="Sales report"
           filename="sales-report.pdf"
-          lines={[
-            `Invoiced ${naira(invoiceNet)}`,
-            `VAT ${naira(invoiceVat)}`,
-            `Total ${naira(invoiceNet + invoiceVat)}`,
-            "",
-            ...(invoices.length ? invoices.map((invoice) => `${invoice.number}  ${invoice.date}  ${invoice.customer}  ${invoice.description}  ${naira((invoice.net || 0) + (invoice.vat || 0))}`) : ["No invoices yet."]),
+          sections={[
+            {
+              heading: "Totals",
+              rows: [
+                { label: "Invoiced", value: naira(invoiceNet) },
+                { label: "VAT", value: naira(invoiceVat) },
+                { label: "Total", value: naira(invoiceNet + invoiceVat), strong: true },
+              ],
+            },
+            {
+              heading: "Invoices",
+              rows: invoices.length
+                ? invoices.map((invoice) => ({
+                    label: invoice.number,
+                    detail: `${invoice.date} · ${invoice.customer}`,
+                    value: naira((invoice.net || 0) + (invoice.vat || 0)),
+                  }))
+                : [{ label: "No invoices yet.", value: "" }],
+            },
           ]}
         />
-        <p className="text-sm">Invoiced {naira(invoiceNet)} · VAT {naira(invoiceVat)} · Total {naira(invoiceNet + invoiceVat)}</p>
-        {invoices.length === 0 && <p className="text-sm text-muted">No invoices yet.</p>}
-        {invoices.map((invoice) => (
-          <article key={invoice.id} className="card flex justify-between gap-3 text-sm">
-            <span>{invoice.number} · {invoice.customer}<span className="block text-xs text-muted">{invoice.date} · {invoice.description}</span></span>
-            <span className="num">{naira((invoice.net || 0) + (invoice.vat || 0))}</span>
-          </article>
-        ))}
+      </section>
+    );
+  }
+  if (menu === "purchases") {
+    const bills = journals.filter((journal) => journal.source === "bill" && journal.date <= asOf);
+    return (
+      <section className="space-y-4">
+        <button className="btn-ghost" onClick={() => setMenu("menu")}>All reports</button>
+        <h2 className="font-display text-3xl">Purchases</h2>
+        <ReportActions
+          title="Purchases"
+          filename="purchases.pdf"
+          sections={[{
+            heading: `Bills up to ${asOf}`,
+            rows: bills.length
+              ? bills.map((bill) => ({
+                  label: bill.ref,
+                  detail: `${bill.date} · ${bill.narration}`,
+                  value: naira(bill.lines.reduce((sum, line) => sum + line.debit, 0)),
+                }))
+              : [{ label: "No supplier bills yet.", value: "" }],
+          }]}
+        />
+      </section>
+    );
+  }
+  if (menu === "expenses") {
+    return (
+      <section className="space-y-4">
+        <button className="btn-ghost" onClick={() => setMenu("menu")}>All reports</button>
+        <h2 className="font-display text-3xl">Expense claims</h2>
+        <ReportActions
+          title="Expense claims"
+          filename="expense-claims.pdf"
+          sections={[{
+            heading: "Claims",
+            rows: claims.length
+              ? claims.map((claim) => ({
+                  label: claim.description,
+                  detail: `${claim.date} · ${users.find((user) => user.id === claim.employeeId)?.name ?? "Staff"} · ${claim.status}`,
+                  value: naira(claim.amount),
+                }))
+              : [{ label: "No expense claims yet.", value: "" }],
+          }]}
+        />
+      </section>
+    );
+  }
+  if (menu === "banking") {
+    return (
+      <section className="space-y-4">
+        <button className="btn-ghost" onClick={() => setMenu("menu")}>All reports</button>
+        <h2 className="font-display text-3xl">Cash and bank</h2>
+        <ReportActions
+          title="Cash and bank"
+          filename="cash-and-bank.pdf"
+          sections={[{
+            heading: `Balances as of ${asOf}`,
+            rows: banks.map((bank) => ({ label: bank.kind === "cash" ? bank.name : `${bank.name} · ${bank.bankName}`, value: naira(rows.find((row) => row.code === bank.accountCode)?.balance ?? 0) })),
+          }]}
+        />
+      </section>
+    );
+  }
+  if (menu === "trial") {
+    const side = (row: (typeof rows)[number]) => {
+      const amount = Math.abs(row.balance);
+      const debitNormal = row.type === "asset" || row.type === "expense";
+      const onDebit = row.balance >= 0 ? debitNormal : !debitNormal;
+      return onDebit ? { debit: amount, credit: 0 } : { debit: 0, credit: amount };
+    };
+    const open = rows.filter((row) => row.balance !== 0).map((row) => ({ row, ...side(row) }));
+    const debit = open.reduce((sum, row) => sum + row.debit, 0);
+    const credit = open.reduce((sum, row) => sum + row.credit, 0);
+    return (
+      <section className="space-y-4">
+        <button className="btn-ghost" onClick={() => setMenu("menu")}>All reports</button>
+        <h2 className="font-display text-3xl">Trial balance</h2>
+        <ReportActions
+          title="Trial balance"
+          filename="trial-balance.pdf"
+          sections={[{
+            heading: `As of ${asOf}`,
+            rows: [
+              ...open.map((row) => ({
+                label: `${row.row.code} ${row.row.name}`,
+                value: row.debit ? `Dr ${naira(row.debit)}` : `Cr ${naira(row.credit)}`,
+              })),
+              { label: "Debits", value: naira(debit), strong: true },
+              { label: "Credits", value: naira(credit), strong: true },
+              { label: Math.round(debit) === Math.round(credit) ? "Debits equal credits." : "Out of balance. Review the journals.", value: "" },
+            ],
+          }]}
+        />
+      </section>
+    );
+  }
+  if (menu === "journals") {
+    const posted = journals.filter((journal) => journal.date <= asOf);
+    return (
+      <section className="space-y-4">
+        <button className="btn-ghost" onClick={() => setMenu("menu")}>All reports</button>
+        <h2 className="font-display text-3xl">Journals</h2>
+        <ReportActions
+          title="Journals"
+          filename="journals.pdf"
+          sections={[{
+            heading: `Entries up to ${asOf}`,
+            rows: posted.length
+              ? posted.map((journal) => ({
+                  label: journal.ref || journal.source,
+                  detail: `${journal.date} · ${journal.narration}`,
+                  value: naira(journal.lines.reduce((sum, line) => sum + line.debit, 0)),
+                }))
+              : [{ label: "No journals yet.", value: "" }],
+          }]}
+        />
+      </section>
+    );
+  }
+  if (menu === "assets") {
+    return (
+      <section className="space-y-4">
+        <button className="btn-ghost" onClick={() => setMenu("menu")}>All reports</button>
+        <h2 className="font-display text-3xl">Fixed assets</h2>
+        <ReportActions
+          title="Fixed asset schedule"
+          filename="fixed-assets.pdf"
+          sections={[{
+            heading: `Carrying amounts as of ${asOf}`,
+            rows: fixedAssets.length
+              ? fixedAssets.map((asset) => {
+                  const depreciation = assetDepreciation(asset, asOf);
+                  return { label: `${asset.name} · cost ${naira(asset.cost)} · depreciation ${naira(depreciation)}`, value: naira(asset.cost - depreciation) };
+                })
+              : [{ label: "No fixed assets yet.", value: "" }],
+          }]}
+        />
+      </section>
+    );
+  }
+  if (menu === "payroll") {
+    const active = employees.map((employee) => normalizeEmployee(employee)).filter((employee) => employee.status === "active" && employee.monthlyGross > 0);
+    const totals = active.reduce(
+      (sum, employee) => {
+        const pay = payrollSplit(employee.monthlyGross, employee.pensionEnrolled);
+        return {
+          gross: sum.gross + employee.monthlyGross,
+          pension: sum.pension + pay.pensionEe + pay.pensionEr,
+          paye: sum.paye + pay.paye,
+          net: sum.net + pay.net,
+        };
+      },
+      { gross: 0, pension: 0, paye: 0, net: 0 },
+    );
+    return (
+      <section className="space-y-4">
+        <button className="btn-ghost" onClick={() => setMenu("menu")}>All reports</button>
+        <h2 className="font-display text-3xl">Payroll</h2>
+        <ReportActions
+          title="Payroll report"
+          filename="payroll.pdf"
+          sections={[
+            {
+              heading: "This month's active pay",
+              rows: [
+                { label: "Gross", value: naira(totals.gross) },
+                { label: "Pension, employee and employer", value: naira(totals.pension) },
+                { label: "PAYE", value: naira(totals.paye) },
+                { label: "Net pay", value: naira(totals.net), strong: true },
+              ],
+            },
+            {
+              heading: "Employees",
+              rows: active.length
+                ? active.map((employee) => {
+                    const pay = payrollSplit(employee.monthlyGross, employee.pensionEnrolled);
+                    const pension = employee.pensionEnrolled ? `Pension ${naira(pay.pensionEe)}` : "Pension not enrolled";
+                    const cover = employee.healthInsurance ? `Health ${employee.healthInsurance}` : "No health insurance number";
+                    return {
+                      label: `${employee.employeeNo} ${employeeDisplayName(employee)}`,
+                      detail: `${pension} · PAYE ${naira(pay.paye)} · ${cover}`,
+                      value: naira(pay.net),
+                    };
+                  })
+                : [{ label: "No active employees with pay.", value: "" }],
+            },
+          ]}
+        />
+      </section>
+    );
+  }
+  if (menu === "statutory") {
+    const balance = (code: string) => rows.find((row) => row.code === code)?.balance ?? 0;
+    return (
+      <section className="space-y-4">
+        <button className="btn-ghost" onClick={() => setMenu("menu")}>All reports</button>
+        <h2 className="font-display text-3xl">Tax and statutory</h2>
+        <ReportActions
+          title="Tax and statutory"
+          filename="tax-and-statutory.pdf"
+          sections={[{
+            heading: `Amounts in the control accounts as of ${asOf}`,
+            rows: [
+              { label: "VAT control", detail: "Output VAT less input VAT posted on bills", value: naira(balance("2100")) },
+              { label: "Withholding tax payable", value: naira(balance("2110")) },
+              { label: "PAYE payable", detail: "Posted when payroll is run", value: naira(balance("2200")) },
+              { label: "Pension payable", detail: "Only employees enrolled in pension", value: naira(balance("2300")), strong: true },
+            ],
+          }]}
+        />
       </section>
     );
   }
@@ -1294,19 +1617,15 @@ function Reports({ role }: { role: Role }) {
         <ReportActions
           title="VAT report"
           filename="vat-report.pdf"
-          lines={[
-            "Output VAT only. Input VAT on bills remains in the VAT control account.",
-            `VAT on invoices  ${naira(invoiceVat)}`,
-            `VAT on point of sale  ${naira(posVat)}`,
-            `Output VAT  ${naira(invoiceVat + posVat)}`,
-          ]}
+          sections={[{
+            heading: "Output VAT. Input VAT on bills stays in the VAT control account.",
+            rows: [
+              { label: "VAT on invoices", value: naira(invoiceVat) },
+              { label: "VAT on point of sale", value: naira(posVat) },
+              { label: "Output VAT", value: naira(invoiceVat + posVat), strong: true },
+            ],
+          }]}
         />
-        <p className="text-sm text-muted">Output VAT only. Input VAT on bills remains in the VAT control account on the balance sheet.</p>
-        <div className="card space-y-2 text-sm">
-          <div className="flex justify-between"><span>VAT on invoices</span><span className="num">{naira(invoiceVat)}</span></div>
-          <div className="flex justify-between"><span>VAT on point of sale</span><span className="num">{naira(posVat)}</span></div>
-          <div className="flex justify-between font-medium"><span>Output VAT</span><span className="num">{naira(invoiceVat + posVat)}</span></div>
-        </div>
       </section>
     );
   }
@@ -1324,115 +1643,42 @@ function Reports({ role }: { role: Role }) {
   const op = cashMove("operating");
   const inv = cashMove("investing");
   const fin = cashMove("financing");
-  const money = (name: string, value: number) => `${name}  ${naira(value)}`;
-  const statementLines = which === "bs"
+  const row = (label: string, value: number, strong = false) => ({ label, value: naira(value), strong });
+  const statementSections: ReportSection[] = which === "bs"
     ? [
-        `As of ${asOf}`,
-        "Assets",
-        ...rows.filter((r) => r.type === "asset" && r.balance !== 0).map((r) => money(r.name, r.balance)),
-        money("Total assets", assets),
-        "",
-        "Liabilities",
-        ...rows.filter((r) => r.type === "liability" && r.balance !== 0).map((r) => money(r.name, r.balance)),
-        money("Total liabilities", liabilities),
-        "",
-        "Equity",
-        ...rows.filter((r) => r.type === "equity").map((r) => money(r.name, r.balance)),
-        money("Profit for the period", p),
-        money("Total equity", equity),
-        "",
-        Math.round(assets) === Math.round(liabilities + equity) ? "Assets equal liabilities plus equity." : "Out of balance. Review the journals.",
+        { heading: `Assets as of ${asOf}`, rows: [...rows.filter((r) => r.type === "asset" && r.balance !== 0).map((r) => row(r.name, r.balance)), row("Total assets", assets, true)] },
+        { heading: "Liabilities", rows: [...rows.filter((r) => r.type === "liability" && r.balance !== 0).map((r) => row(r.name, r.balance)), row("Total liabilities", liabilities, true)] },
+        { heading: "Equity", rows: [...rows.filter((r) => r.type === "equity").map((r) => row(r.name, r.balance)), row("Profit for the period", p), row("Total equity", equity, true)] },
+        { heading: "", rows: [{ label: Math.round(assets) === Math.round(liabilities + equity) ? "Assets equal liabilities plus equity." : "Out of balance. Review the journals.", value: "" }] },
       ]
     : which === "pl"
       ? [
-          `As of ${asOf}`,
-          "Income",
-          ...rows.filter((r) => r.type === "income").map((r) => money(r.name, r.balance)),
-          money("Total income", sumType(rows, "income")),
-          "",
-          "Expenses",
-          ...rows.filter((r) => r.type === "expense" && r.balance !== 0).map((r) => money(r.name, r.balance)),
-          money("Total expenses", sumType(rows, "expense")),
-          "",
-          money("Profit for the period", p),
+          { heading: `Income as of ${asOf}`, rows: [...rows.filter((r) => r.type === "income").map((r) => row(r.name, r.balance)), row("Total income", sumType(rows, "income"), true)] },
+          { heading: "Expenses", rows: [...rows.filter((r) => r.type === "expense" && r.balance !== 0).map((r) => row(r.name, r.balance)), row("Total expenses", sumType(rows, "expense"), true)] },
+          { heading: "", rows: [row("Profit for the period", p, true)] },
         ]
       : which === "cf"
-        ? [
-            `As of ${asOf}`,
-            money("Operating", op),
-            money("Investing", inv),
-            money("Financing", fin),
-            money("Net increase in cash", op + inv + fin),
-            "",
-            "Classified from the cash line on each journal. Accruals that do not touch cash are excluded.",
-          ]
-        : [
-            `As of ${asOf}`,
-            money("Share capital", sumType(rows, "equity")),
-            money("Profit for the period", p),
-            money("Closing equity", equity),
-            "",
-            "No dividends or other comprehensive income have been recorded.",
-          ];
+        ? [{
+            heading: `Cash movements as of ${asOf}`,
+            rows: [row("Operating", op), row("Investing", inv), row("Financing", fin), row("Net increase in cash", op + inv + fin, true), { label: "Accruals that do not touch cash are excluded.", value: "" }],
+          }]
+        : [{
+            heading: `Movement as of ${asOf}`,
+            rows: [row("Equity accounts", sumType(rows, "equity")), row("Profit for the period", p), row("Closing equity", equity, true), { label: "No dividends or other comprehensive income have been recorded.", value: "" }],
+          }];
   const statementTitle = which === "bs" ? "Statement of financial position" : which === "pl" ? "Profit or loss" : which === "cf" ? "Statement of cash flows" : "Statement of changes in equity";
 
   return (
     <section className="space-y-4">
       <button className="btn-ghost" onClick={() => setMenu("menu")}>All reports</button>
       <h2 className="font-display text-3xl">Financial statements</h2>
-      <ReportActions title={statementTitle} filename={`${which}-statement.pdf`} lines={statementLines} />
-      <p className="text-sm text-muted">As of {asOf}. Profit is closed into equity on the balance sheet for presentation. Notes sit on their own page.</p>
+      <p className="text-sm text-muted">As of {asOf}. The printout and the PDF use this same layout.</p>
       <div className="flex flex-wrap gap-2">
         {([["bs", "Balance sheet"], ["pl", "Profit or loss"], ["cf", "Cash flow"], ["eq", "Changes in equity"]] as const).map(([id, label]) => (
           <button key={id} className={which === id ? "btn-primary" : "btn-ghost"} onClick={() => setWhich(id)}>{label}</button>
         ))}
       </div>
-      {which === "bs" && (
-        <Statement
-          title="Statement of financial position"
-          groups={[
-            { heading: "Assets", lines: rows.filter((r) => r.type === "asset" && r.balance !== 0).map((r) => [r.name, r.balance]), total: ["Total assets", assets] },
-            { heading: "Liabilities", lines: rows.filter((r) => r.type === "liability" && r.balance !== 0).map((r) => [r.name, r.balance]), total: ["Total liabilities", liabilities] },
-            { heading: "Equity", lines: [...rows.filter((r) => r.type === "equity").map((r) => [r.name, r.balance] as [string, number]), ["Profit for the period", p]], total: ["Total equity", equity] },
-          ]}
-          footnote={Math.round(assets) === Math.round(liabilities + equity) ? "Assets equal liabilities plus equity." : "Out of balance — review the journals."}
-        />
-      )}
-      {which === "pl" && (
-        <Statement
-          title="Profit or loss"
-          groups={[
-            { heading: "Income", lines: rows.filter((r) => r.type === "income").map((r) => [r.name, r.balance]), total: ["Total income", sumType(rows, "income")] },
-            { heading: "Expenses", lines: rows.filter((r) => r.type === "expense" && r.balance !== 0).map((r) => [r.name, r.balance]), total: ["Total expenses", sumType(rows, "expense")] },
-          ]}
-          footnote={`Profit for the period ${naira(p)}.`}
-        />
-      )}
-      {which === "cf" && (
-        <Statement
-          title="Statement of cash flows"
-          groups={[
-            { heading: "Cash movements on the bank account", lines: [["Operating", op], ["Investing", inv], ["Financing", fin]], total: ["Net increase in cash", op + inv + fin] },
-          ]}
-          footnote="Classified from the cash line on each journal. Accruals that do not touch cash (invoices, depreciation) are excluded."
-        />
-      )}
-      {which === "eq" && (
-        <Statement
-          title="Statement of changes in equity"
-          groups={[
-            {
-              heading: "Movement",
-              lines: [
-                ["Share capital", sumType(rows, "equity")],
-                ["Profit for the period", p],
-              ],
-              total: ["Closing equity", equity],
-            },
-          ]}
-          footnote="No dividends or other comprehensive income have been recorded."
-        />
-      )}
+      <ReportActions title={statementTitle} filename={`${which}-statement.pdf`} sections={statementSections} />
     </section>
   );
 }

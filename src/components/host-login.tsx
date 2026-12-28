@@ -2,7 +2,7 @@ import { useState } from "react";
 import { GROK_PROVIDERS, authClient, signIn } from "@/lib/auth/client";
 
 export function HostLogin() {
-  const [mode, setMode] = useState<"create" | "enter">("create");
+  const [mode, setMode] = useState<"create" | "enter">("enter");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -32,12 +32,8 @@ export function HostLogin() {
       <section className="flex flex-col justify-between border-r border-line bg-surface px-8 py-10 lg:px-14">
         <div>
           <p className="whitespace-nowrap text-[13px] leading-none tracking-[0.08em] text-muted" style={{ fontFamily: '"Bebas Neue", sans-serif' }}>firstlightbooks</p>
-          <h1 className="font-display mt-6 max-w-md text-5xl leading-none text-forest">Your books, kept for you.</h1>
-          <p className="mt-4 max-w-md text-muted">
-            This account holds the ledger. Open it on another device with the same sign-in and the books are there. Staff and clients still use the sign-in on the next screen.
-          </p>
+          <h1 className="font-display mt-6 max-w-md text-5xl leading-none text-forest">Hassle-free bookkeeping</h1>
         </div>
-        <p className="text-sm text-muted">Download a backup from Settings whenever you want a copy of your own.</p>
       </section>
       <section className="flex items-center px-6 py-12">
         <form className="mx-auto w-full max-w-md space-y-4" onSubmit={(event) => void submit(event)}>

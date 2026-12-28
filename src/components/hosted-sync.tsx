@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { loadHostedBooks, saveHostedBooks } from "@/lib/hosted-books";
+import { savePortalBooks } from "@/lib/portal";
 import { booksSnapshot, hostedApplyInProgress, replaceBooks, useBooks } from "@/lib/store";
 import type { BooksState } from "@/lib/ledger";
 
@@ -65,6 +66,60 @@ export function HostedSync() {
       });
     })();
 
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+      unsub();
+    };
+  }, [setHost]);
+  return null;
+}
+
+let keptOwnerSession: { sessionUserId: string | null; sessionClientId: null } = {
+  sessionUserId: null,
+  sessionClientId: null,
+};
+
+export function keepOwnerSession(sessionUserId: string | null) {
+  keptOwnerSession = { sessionUserId, sessionClientId: null };
+}
+
+export function PortalSync() {
+  const setHost = useHost((s) => s.set);
+  useEffect(() => {
+    let stop = false;
+    let timer = 0;
+    let last = "";
+    const unsub = useBooks.subscribe((state) => {
+      if (stop || hostedApplyInProgress()) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const snap = booksSnapshot(state);
+        snap.sessionUserId = keptOwnerSession.sessionUserId;
+        snap.sessionClientId = null;
+        const body = JSON.stringify(snap);
+        if (body === last) return;
+        last = body;
+        setHost({ phase: "saving", note: "Saving…" });
+        void savePortalBooks({ data: { payload: body } })
+          .then((saved) => {
+            if (stop) return;
+            if (!saved.ok) {
+              last = "";
+              setHost({ phase: "error", note: saved.error });
+              return;
+            }
+            setHost({ phase: "saved", note: "Sent to the business" });
+          })
+          .catch(() => {
+            if (!stop) {
+              last = "";
+              setHost({ phase: "error", note: "Could not save this request." });
+            }
+          });
+      }, 800);
+    });
+    setHost({ phase: "saved", note: "Signed in as the client" });
     return () => {
       stop = true;
       window.clearTimeout(timer);

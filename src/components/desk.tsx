@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LogOut } from "lucide-react";
 import {
   SLA,
@@ -17,6 +17,8 @@ import {
 } from "@/lib/desk";
 import { can, naira, uid, type Role } from "@/lib/ledger";
 import { useBooks } from "@/lib/store";
+import { signOut as leaveAccount } from "@/lib/auth/client";
+import { publishClientPortal } from "@/lib/portal";
 
 const JOB_FLOW: JobStatus[] = ["requested", "survey", "quoted", "accepted", "scheduled", "on-site", "completed"];
 
@@ -56,7 +58,7 @@ export function ClientPortal() {
           <h1 className="font-display text-4xl leading-none">{company.tradingName || company.name}</h1>
           <p className="mt-1 text-sm text-muted">{party.name} · {retainer.number} · {retainer.cycle}</p>
         </div>
-        <button className="btn-ghost" onClick={signOut} aria-label="Sign out"><LogOut className="size-4" /></button>
+        <button className="btn-ghost" onClick={() => { signOut(); void leaveAccount("/"); }} aria-label="Sign out"><LogOut className="size-4" /></button>
       </header>
       <section className="card space-y-3">
         <div className="flex gap-2">
@@ -140,7 +142,7 @@ export function ServiceDesk({ role, userName }: { role: Role; userName: string }
     <section className="space-y-4">
       <div>
         <h2 className="font-display text-3xl">Service desk</h2>
-        <p className="text-sm text-muted">Retainer requests are timed against the agreement. New jobs are quoted, then invoiced into the books. Clients sign in with the email on their retainer.</p>
+        <p className="text-sm text-muted">Retainer requests are timed against the agreement. New jobs are quoted, then invoiced into the books. A client signs in on the first page with the email and password saved on their retainer.</p>
       </div>
       <div className="flex flex-wrap gap-2">
         <button className={tab === "queue" ? "btn-primary" : "btn-ghost"} type="button" onClick={() => setTab("queue")}>Queue</button>
@@ -324,9 +326,11 @@ function Retainers() {
   const retainers = useBooks((s) => s.retainers);
   const parties = useBooks((s) => s.parties);
   const addParty = useBooks((s) => s.addParty);
+  const updateParty = useBooks((s) => s.updateParty);
   const saveRetainer = useBooks((s) => s.saveRetainer);
   const billRetainer = useBooks((s) => s.billRetainer);
   const customers = parties.filter((party) => party.kind === "customer");
+  const [editing, setEditing] = useState<string | null>(null);
   const [partyId, setPartyId] = useState("");
   const [newName, setNewName] = useState("");
   const [phone, setPhone] = useState("");
@@ -339,7 +343,56 @@ function Retainers() {
   const [cap, setCap] = useState("25");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [status, setStatus] = useState<Retainer["status"]>("active");
   const [msg, setMsg] = useState<string | null>(null);
+  const published = useRef(new Set<string>());
+
+  useEffect(() => {
+    for (const retainer of retainers) {
+      if (retainer.status === "ended" || retainer.portalPassword.length < 8) continue;
+      const key = `${retainer.id}:${retainer.portalEmail}:${retainer.portalPassword}`;
+      if (published.current.has(key)) continue;
+      published.current.add(key);
+      const party = parties.find((row) => row.id === retainer.partyId);
+      void publishClientPortal({
+        data: { email: retainer.portalEmail, password: retainer.portalPassword, retainerId: retainer.id, name: party?.name || "Client" },
+      }).then((result) => {
+        if (!result.ok) published.current.delete(key);
+      });
+    }
+  }, [parties, retainers]);
+
+  function resetForm() {
+    setEditing(null);
+    setPartyId("");
+    setNewName("");
+    setPhone("");
+    setAddress("");
+    setFee("");
+    setPassword("");
+    setStatus("active");
+    setStart(new Date().toISOString().slice(0, 10));
+  }
+
+  function edit(retainer: Retainer) {
+    const party = parties.find((row) => row.id === retainer.partyId);
+    setEditing(retainer.id);
+    setPartyId(retainer.partyId);
+    setNewName(party?.name ?? "");
+    setPhone(party?.phone ?? "");
+    setAddress(party?.address ?? "");
+    setFee(String(retainer.fee));
+    setCycle(retainer.cycle);
+    setStart(retainer.start);
+    setScope(retainer.scope);
+    setHours(retainer.hours);
+    setCap(String(retainer.userCap || ""));
+    setEmail(retainer.portalEmail);
+    setPassword(retainer.portalPassword);
+    setStatus(retainer.status);
+    setMsg(null);
+  }
+
   return (
     <div className="space-y-4">
       <form
@@ -347,34 +400,53 @@ function Retainers() {
         onSubmit={(e) => {
           e.preventDefault();
           let id = partyId;
-          if (!id) {
-            if (!newName.trim()) { setMsg("Choose a client, or enter a new name."); return; }
-            id = addParty({ name: newName.trim(), kind: "customer", tin: "", phone, email, address, smallCompany: false });
+          const clientName = newName.trim();
+          if (editing) {
+            if (!clientName) { setMsg("Enter the client name."); return; }
+            updateParty(id, { name: clientName, phone, email, address });
+          } else if (!id) {
+            if (!clientName) { setMsg("Choose a client, or enter a new name."); return; }
+            id = addParty({ name: clientName, kind: "customer", tin: "", phone, email, address, smallCompany: false });
           }
+          const existing = editing ? retainers.find((row) => row.id === editing) : undefined;
           const err = saveRetainer({
+            id: editing ?? undefined,
             partyId: id,
             fee: Number(fee) || 0,
             cycle,
             start,
-            nextBill: start,
+            nextBill: existing?.nextBill ?? start,
             hours,
             scope,
             userCap: Number(cap) || 0,
-            status: "active",
+            status,
             portalEmail: email,
             portalPassword: password,
           });
-          setMsg(err ?? "Retainer opened. The client can sign in with that email.");
-          if (!err) { setFee(""); setPassword(""); }
+          if (err) { setMsg(err); return; }
+          const saved = useBooks.getState().retainers.find((row) => row.portalEmail.toLowerCase() === email.trim().toLowerCase());
+          if (!saved) { setMsg("Retainer saved."); return; }
+          if (password.length < 8) {
+            setMsg("Saved. The client password needs at least 8 characters before they can sign in.");
+            resetForm();
+            return;
+          }
+          void publishClientPortal({ data: { email, password, retainerId: saved.id, name: clientName || parties.find((row) => row.id === id)?.name || "Client" } }).then((result) => {
+            setMsg(result.ok ? "Saved. The client signs in on the first page with that email and password." : result.error);
+          });
+          resetForm();
         }}
       >
-        <label className="text-sm sm:col-span-2">Client
-          <select className="field mt-1" value={partyId} onChange={(e) => setPartyId(e.target.value)}>
-            <option value="">New client</option>
-            {customers.map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
-          </select>
-        </label>
-        {!partyId && (
+        <h3 className="font-display text-2xl sm:col-span-2">{editing ? "Edit client" : "Open a retainer"}</h3>
+        {!editing && (
+          <label className="text-sm sm:col-span-2">Client
+            <select className="field mt-1" value={partyId} onChange={(e) => setPartyId(e.target.value)}>
+              <option value="">New client</option>
+              {customers.map((party) => <option key={party.id} value={party.id}>{party.name}</option>)}
+            </select>
+          </label>
+        )}
+        {(editing || !partyId) && (
           <>
             <input className="field" placeholder="Client name" value={newName} onChange={(e) => setNewName(e.target.value)} />
             <input className="field" placeholder="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
@@ -394,14 +466,27 @@ function Retainers() {
         <label className="text-sm">First period starts
           <input className="field mt-1" type="date" value={start} onChange={(e) => setStart(e.target.value)} />
         </label>
-        <label className="text-sm">Users included
+        <label className="text-sm">People covered
           <input className="field mt-1" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
+          <span className="mt-1 block text-xs text-muted">How many of the client's own staff this retainer covers. It does not create logins.</span>
         </label>
+        {editing && (
+          <label className="text-sm">Status
+            <select className="field mt-1" value={status} onChange={(e) => setStatus(e.target.value as Retainer["status"])}>
+              <option value="active">Active</option>
+              <option value="paused">Paused</option>
+              <option value="ended">Ended</option>
+            </select>
+          </label>
+        )}
         <textarea className="field min-h-20 sm:col-span-2" value={scope} onChange={(e) => setScope(e.target.value)} />
         <input className="field sm:col-span-2" value={hours} onChange={(e) => setHours(e.target.value)} />
         <input className="field" type="email" placeholder="Client sign-in email" value={email} onChange={(e) => setEmail(e.target.value)} />
-        <input className="field" placeholder="Client password" value={password} onChange={(e) => setPassword(e.target.value)} />
-        <button className="btn-primary sm:col-span-2" type="submit">Open retainer</button>
+        <input className="field" type="text" placeholder="Client password, at least 8 characters" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <div className="flex flex-wrap gap-2 sm:col-span-2">
+          <button className="btn-primary" type="submit">{editing ? "Save client" : "Open retainer"}</button>
+          {editing && <button className="btn-ghost" type="button" onClick={resetForm}>Cancel</button>}
+        </div>
         {msg && <p className="text-sm sm:col-span-2">{msg}</p>}
       </form>
       {retainers.map((retainer) => {
@@ -410,12 +495,17 @@ function Retainers() {
           <article key={retainer.id} className="card flex flex-wrap items-center justify-between gap-3 text-sm">
             <div>
               <p className="font-medium">{retainer.number} · {party?.name ?? "Client"}</p>
-              <p className="text-xs text-muted">{retainer.cycle} · {naira(retainer.fee)} before VAT · next invoice {retainer.nextBill} · sign-in {retainer.portalEmail}</p>
+              <p className="text-xs text-muted">{retainer.cycle} · {naira(retainer.fee)} before VAT · next invoice {retainer.nextBill} · covers {retainer.userCap || 0} people</p>
+              <p className="text-xs text-muted">Sign-in {retainer.portalEmail}{retainer.portalPassword.length < 8 ? " · password needs at least 8 characters" : ""}</p>
+              <p className="text-xs text-muted">{[party?.phone, party?.address].filter(Boolean).join(" · ")}</p>
               <p className="text-xs text-muted">{retainer.scope}</p>
             </div>
-            {retainer.status === "active" && (
-              <button className="btn-primary" type="button" onClick={() => setMsg(billRetainer(retainer.id, new Date().toISOString().slice(0, 10)) ?? `Invoiced. Next period starts ${addCycle(retainer.nextBill, retainer.cycle)}.`)}>Raise this period</button>
-            )}
+            <div className="flex flex-wrap gap-2">
+              <button className="btn-ghost" type="button" onClick={() => edit(retainer)}>Edit</button>
+              {retainer.status === "active" && (
+                <button className="btn-primary" type="button" onClick={() => setMsg(billRetainer(retainer.id, new Date().toISOString().slice(0, 10)) ?? `Invoiced. Next period starts ${addCycle(retainer.nextBill, retainer.cycle)}.`)}>Raise this period</button>
+              )}
+            </div>
           </article>
         );
       })}

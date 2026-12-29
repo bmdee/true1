@@ -32,7 +32,8 @@ export function HostLogin() {
       <section className="flex flex-col justify-between border-r border-line bg-surface px-8 py-10 lg:px-14">
         <div>
           <p className="whitespace-nowrap text-[13px] leading-none tracking-[0.08em] text-muted" style={{ fontFamily: '"Bebas Neue", sans-serif' }}>firstlightbooks</p>
-          <h1 className="font-display mt-6 max-w-md text-5xl leading-none text-forest">Hassle-free bookkeeping</h1>
+          <h1 className="font-display mt-6 max-w-md text-5xl leading-none text-forest">Bookkeeping made simple.</h1>
+          <p className="mt-4 max-w-md text-muted">Track expenses, send invoices, and stay tax ready.</p>
         </div>
       </section>
       <section className="flex items-center px-6 py-12">

@@ -250,9 +250,9 @@ function Login() {
           {company.logoDataUrl ? (
             <img src={company.logoDataUrl} alt="" className="mt-6 h-16 w-auto max-w-[220px] object-contain" />
           ) : null}
-          <h1 className="font-display mt-6 max-w-md text-6xl leading-none text-forest">Hassle-free bookkeeping</h1>
+          <h1 className="font-display mt-6 max-w-md text-6xl leading-none text-forest">Bookkeeping made simple.</h1>
           <p className="mt-4 max-w-md text-muted">
-            Double-entry ledger in Naira, with statements, payroll, fixed assets and the Nigerian tax rules that start on 1 January 2027.
+            Track expenses, send invoices, and stay tax ready.
           </p>
         </div>
         <p className="text-sm text-muted">Staff sign in here. Retainer clients use the sign-in page before this one.</p>

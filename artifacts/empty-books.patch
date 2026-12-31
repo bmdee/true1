@@ -1,0 +1,439 @@
+diff --git a/src/components/books-app.tsx b/src/components/books-app.tsx
+index 229f07f..a03d1d3 100644
+--- a/src/components/books-app.tsx
++++ b/src/components/books-app.tsx
+@@ -305,7 +305,7 @@ function Login() {
+                   className="flex items-center justify-between rounded-lg border border-line bg-surface px-3 py-2 text-left text-sm hover:border-forest"
+                   onClick={() => {
+                     setEmail(u.email);
+-                    setPassword(u.email.toLowerCase() === ownerEmail?.toLowerCase() ? "" : "firstlight");
++                    setPassword("");
+                   }}
+                 >
+                   <span>{u.name}</span>
+@@ -377,7 +377,7 @@ function Shell() {
+         <header className="flex items-center justify-between gap-3 border-b border-line bg-surface px-4 py-3">
+           <button className="btn-ghost lg:hidden" onClick={() => setOpen((v) => !v)}>Menu</button>
+           <div className="min-w-0">
+-            <p className="truncate text-sm font-medium">{company.name}</p>
++            <p className="truncate text-sm font-medium">{company.name || "Your business"}</p>
+             <p className="text-xs text-muted">Base currency {company.currency} · TIN {company.tin || "not set"} · {hostNote}</p>
+           </div>
+           <div className="flex items-center gap-2">
+@@ -2004,7 +2004,7 @@ function UsersPage({ role }: { role: Role }) {
+   const [name, setName] = useState("");
+   const [email, setEmail] = useState("");
+   const [userRole, setUserRole] = useState<Role>("bookkeeper");
+-  const [password, setPassword] = useState("firstlight");
++  const [password, setPassword] = useState("");
+   const [msg, setMsg] = useState<string | null>(null);
+   if (!can(role, "users")) {
+     return (
+@@ -2039,7 +2039,7 @@ function UsersPage({ role }: { role: Role }) {
+             {(Object.keys(ROLE_LABEL) as Role[]).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
+           </select>
+         </label>
+-        <label className="text-sm">Temporary password<input className="field mt-1" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
++        <label className="text-sm">Temporary password<input className="field mt-1" required value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+         <button className="btn-primary sm:col-span-2" type="submit">Create user</button>
+         {msg && <p className="text-sm sm:col-span-2">{msg}</p>}
+       </form>
+diff --git a/src/components/desk.tsx b/src/components/desk.tsx
+index de4a989..aa9562d 100644
+--- a/src/components/desk.tsx
++++ b/src/components/desk.tsx
+@@ -18,7 +18,7 @@ import {
+ import { can, naira, uid, type Role } from "@/lib/ledger";
+ import { useBooks } from "@/lib/store";
+ import { signOut as leaveAccount } from "@/lib/auth/client";
+-import { publishClientPortal } from "@/lib/portal";
++import { publishClientPortal, revokeClientPortal } from "@/lib/portal";
+ 
+ const JOB_FLOW: JobStatus[] = ["requested", "survey", "quoted", "accepted", "scheduled", "on-site", "completed"];
+ 
+@@ -328,6 +328,7 @@ function Retainers() {
+   const addParty = useBooks((s) => s.addParty);
+   const updateParty = useBooks((s) => s.updateParty);
+   const saveRetainer = useBooks((s) => s.saveRetainer);
++  const removeRetainer = useBooks((s) => s.removeRetainer);
+   const billRetainer = useBooks((s) => s.billRetainer);
+   const customers = parties.filter((party) => party.kind === "customer");
+   const [editing, setEditing] = useState<string | null>(null);
+@@ -502,6 +503,24 @@ function Retainers() {
+             </div>
+             <div className="flex flex-wrap gap-2">
+               <button className="btn-ghost" type="button" onClick={() => edit(retainer)}>Edit</button>
++              <button
++                className="btn-ghost"
++                type="button"
++                onClick={() => {
++                  const label = party?.name ?? retainer.number;
++                  if (!window.confirm(`Remove ${label}? The retainer and its client sign-in will be deleted.`)) return;
++                  const err = removeRetainer(retainer.id);
++                  if (err) {
++                    setMsg(err);
++                    return;
++                  }
++                  if (editing === retainer.id) resetForm();
++                  void revokeClientPortal({ data: { retainerId: retainer.id } });
++                  setMsg(`${label} was removed.`);
++                }}
++              >
++                Remove
++              </button>
+               {retainer.status === "active" && (
+                 <button className="btn-primary" type="button" onClick={() => setMsg(billRetainer(retainer.id, new Date().toISOString().slice(0, 10)) ?? `Invoiced. Next period starts ${addCycle(retainer.nextBill, retainer.cycle)}.`)}>Raise this period</button>
+               )}
+diff --git a/src/components/hosted-sync.tsx b/src/components/hosted-sync.tsx
+index a189e22..511a67c 100644
+--- a/src/components/hosted-sync.tsx
++++ b/src/components/hosted-sync.tsx
+@@ -1,9 +1,9 @@
+ import { useEffect, useState } from "react";
+ import { create } from "zustand";
+ import { loadHostedBooks, saveHostedBooks } from "@/lib/hosted-books";
+-import { savePortalBooks } from "@/lib/portal";
++import { clearClientPortals, savePortalBooks } from "@/lib/portal";
+ import { booksSnapshot, hostedApplyInProgress, replaceBooks, useBooks } from "@/lib/store";
+-import type { BooksState } from "@/lib/ledger";
++import { booksNeedEmptying, emptyEnteredBooks, type BooksState } from "@/lib/ledger";
+ 
+ type HostPhase = "loading" | "saving" | "saved" | "local" | "error";
+ 
+@@ -26,10 +26,21 @@ export function HostedSync() {
+       try {
+         const remote = await loadHostedBooks();
+         if (stop) return;
+-        if (remote.found) replaceBooks(JSON.parse(remote.payload) as Partial<BooksState>);
++        const parsed = remote.found ? (JSON.parse(remote.payload) as Partial<BooksState>) : null;
++        const stale = !parsed || booksNeedEmptying(parsed);
++        if (stale) {
++          replaceBooks(emptyEnteredBooks(parsed ?? useBooks.getState()));
++          try {
++            await clearClientPortals();
++          } catch {
++            // The ledger is still emptied below if the portal cleanup cannot run.
++          }
++        } else if (parsed) {
++          replaceBooks(parsed);
++        }
+         const snap = JSON.stringify(booksSnapshot(useBooks.getState()));
+         last = snap;
+-        if (!remote.found) {
++        if (!remote.found || stale) {
+           const saved = await saveHostedBooks({ data: { payload: snap } });
+           if (!saved.ok) throw new Error(saved.error);
+         }
+diff --git a/src/lib/ledger.ts b/src/lib/ledger.ts
+index 66df028..5e096dd 100644
+--- a/src/lib/ledger.ts
++++ b/src/lib/ledger.ts
+@@ -414,6 +414,8 @@ export interface BooksState {
+   privileges: PrivilegeMap;
+   posPrivilegeSplit: boolean;
+   deskPrivilegeReady: boolean;
++  /** Bumped when entered figures are wiped. Older copies are emptied once. */
++  booksEpoch: string;
+ }
+ 
+ export const MODULES = [
+@@ -665,23 +667,102 @@ const ACCOUNTS: Account[] = [
+   { code: "5300", name: "Cost of sales", type: "expense" },
+ ];
+ 
++const SAMPLE_EMAILS = new Set([
++  "amaka@firstlight.ng",
++  "tunde@firstlight.ng",
++  "ngozi@firstlight.ng",
++  "ibrahim@firstlight.ng",
++  "adaeze@firstlight.ng",
++  "audit@firstlight.ng",
++]);
++
++const SAMPLE_NOTE_IDS = new Set(["n1", "n2", "n3", "n4"]);
++
++/** Copies from before this date are emptied once, including invoices and retainers. */
++export const BOOKS_EPOCH = "2026-12-31-empty";
++
++export function booksNeedEmptying(saved: Partial<BooksState> | null | undefined) {
++  return saved?.booksEpoch !== BOOKS_EPOCH;
++}
++
++/** Blank ledger. The signed-in owner stays so the same account can start again. */
++export function emptyEnteredBooks(previous: Partial<BooksState> | null | undefined): BooksState {
++  const next = seedBooks();
++  const owner = previous?.users?.find(
++    (user) => user.id === previous.sessionUserId && user.email && !SAMPLE_EMAILS.has(user.email.trim().toLowerCase()),
++  );
++  return {
++    ...next,
++    booksEpoch: BOOKS_EPOCH,
++    users: owner ? [owner] : [],
++    sessionUserId: owner?.id ?? null,
++    sessionClientId: null,
++  };
++}
++
++function todayISO() {
++  return new Date().toISOString().slice(0, 10);
++}
++
++/** Identity fields left blank so a real business is typed in, not the demo company. */
++export function blankCompany(): CompanyProfile {
++  return {
++    ...DEFAULT_COMPANY,
++    name: "",
++    tradingName: "",
++    address: "",
++    city: "",
++    state: "",
++    phone: "",
++    email: "",
++    website: "",
++    tin: "",
++    rcNumber: "",
++    vatTin: "",
++  };
++}
++
++export function isSampleCompany(company: Partial<CompanyProfile> | null | undefined) {
++  if (!company) return false;
++  return company.name === DEFAULT_COMPANY.name && (company.tin === DEFAULT_COMPANY.tin || company.email === DEFAULT_COMPANY.email);
++}
++
++export function containsSample(saved: Partial<BooksState> | null | undefined) {
++  if (!saved) return false;
++  if (isSampleCompany(saved.company)) return true;
++  if (saved.users?.some((user) => SAMPLE_EMAILS.has(user.email.trim().toLowerCase()))) return true;
++  if (saved.notes?.some((note) => SAMPLE_NOTE_IDS.has(note.id))) return true;
++  return false;
++}
++
++/** Drop the fictional staff, notes and company. Posted figures and real names stay. */
++export function stripSample(state: BooksState): BooksState {
++  const users = state.users.filter((user) => !SAMPLE_EMAILS.has(user.email.trim().toLowerCase()));
++  const notes = state.notes.filter((note) => !SAMPLE_NOTE_IDS.has(note.id));
++  const company = isSampleCompany(state.company) ? blankCompany() : state.company;
++  const idle = state.journals.length === 0 && state.invoices.length === 0 && state.parties.length === 0;
++  const sessionUserId = users.some((user) => user.id === state.sessionUserId) ? state.sessionUserId : null;
++  return {
++    ...state,
++    users,
++    notes,
++    company,
++    sessionUserId,
++    asOf: idle && state.asOf === "2026-12-23" ? todayISO() : state.asOf,
++  };
++}
++
+ export function seedBooks(): BooksState {
++  const today = todayISO();
+   return {
+     sessionUserId: null,
+     sessionClientId: null,
+-    asOf: "2026-12-23",
+-    company: { ...DEFAULT_COMPANY },
++    asOf: today,
++    company: blankCompany(),
+     privileges: defaultPrivileges(),
+     posPrivilegeSplit: true,
+     deskPrivilegeReady: true,
+-    users: [
+-      { id: "u-admin", name: "Amaka Okonkwo", email: "amaka@firstlight.ng", role: "administrator", active: true, password: "firstlight" },
+-      { id: "u-acc", name: "Tunde Bakare", email: "tunde@firstlight.ng", role: "accountant", active: true, password: "firstlight" },
+-      { id: "u-book", name: "Ngozi Eze", email: "ngozi@firstlight.ng", role: "bookkeeper", active: true, password: "firstlight" },
+-      { id: "u-pay", name: "Ibrahim Sule", email: "ibrahim@firstlight.ng", role: "payroll", active: true, password: "firstlight" },
+-      { id: "u-emp", name: "Adaeze Nwosu", email: "adaeze@firstlight.ng", role: "employee", active: true, password: "firstlight" },
+-      { id: "u-view", name: "External Auditor", email: "audit@firstlight.ng", role: "viewer", active: true, password: "firstlight" },
+-    ],
++    users: [],
+     accounts: ACCOUNTS,
+     banks: [
+       {
+@@ -692,7 +773,7 @@ export function seedBooks(): BooksState {
+         accountCode: "1020",
+         kind: "cash",
+         clearedKeys: [],
+-        statementDate: "2026-12-23",
++        statementDate: today,
+         statementBalance: 0,
+       },
+     ],
+@@ -706,13 +787,9 @@ export function seedBooks(): BooksState {
+     retainers: [],
+     tickets: [],
+     jobs: [],
+-    notes: [
+-      { id: "n1", title: "1. Reporting entity", body: "These books are the management accounts of Firstlight Systems & Solutions, a Nigerian company providing systems implementation and support. The presentation currency is the Naira." },
+-      { id: "n2", title: "2. Basis of preparation", body: "Figures are prepared on the accrual basis using double-entry. Revenue is recognised when the service is invoiced. This workspace is a working ledger, not a substitute for audited financial statements." },
+-      { id: "n3", title: "3. Tax", body: "VAT is modelled at 7.5%, with standard, zero-rated and exempt classes. From 1 January 2027 the monthly withholding-tax threshold for a qualifying small company paying a supplier with a valid TIN rises from ₦2 million to ₦8 million. PAYE uses a working band model (first ₦800,000 at nil, top rate 25%). Confirm rates against the gazetted Nigeria Tax Act schedules before filing." },
+-      { id: "n4", title: "4. Property, plant and equipment", body: "Assets are carried at cost less straight-line depreciation over useful life, with residual value where stated. Depreciation is posted monthly to the ledger." },
+-    ],
++    notes: [],
+     journals: [],
++    booksEpoch: BOOKS_EPOCH,
+   };
+ }
+ 
+diff --git a/src/lib/portal.ts b/src/lib/portal.ts
+index 70b4be7..4a9c5c9 100644
+--- a/src/lib/portal.ts
++++ b/src/lib/portal.ts
+@@ -12,6 +12,8 @@ type AuthContext = {
+     updatePassword: (userId: string, password: string) => Promise<void>;
+     updateUser: (userId: string, data: { email?: string; name?: string }) => Promise<unknown>;
+     findAccounts: (userId: string) => Promise<{ providerId: string }[]>;
++    deleteUser?: (userId: string) => Promise<void>;
++    deleteUserSessions?: (userId: string) => Promise<void>;
+   };
+ };
+ 
+@@ -103,6 +105,66 @@ export const publishClientPortal = createServerFn({ method: "POST" })
+     }
+   });
+ 
++export const revokeClientPortal = createServerFn({ method: "POST" })
++  .middleware([authMiddleware])
++  .validator((data: { retainerId: string }) => {
++    const retainerId = data?.retainerId?.trim() ?? "";
++    if (!retainerId) throw new Error("That retainer was not found.");
++    return { retainerId };
++  })
++  .handler(async ({ context, data }): Promise<{ ok: true }> => {
++    const { getSql } = await import("@/lib/db");
++    const sql = await getSql();
++    const rows = await sql<{ client_user_id: string }>`
++      select client_user_id from client_portals
++      where owner_user_id = ${context.userId} and retainer_id = ${data.retainerId}
++    `;
++    await sql`
++      delete from client_portals
++      where owner_user_id = ${context.userId} and retainer_id = ${data.retainerId}
++    `;
++    const clientUserId = rows[0]?.client_user_id;
++    if (!clientUserId || clientUserId === context.userId) return { ok: true };
++    const still = await sql<{ client_user_id: string }>`
++      select client_user_id from client_portals where client_user_id = ${clientUserId}
++    `;
++    if (still.length) return { ok: true };
++    try {
++      const ctx = await authContext();
++      await ctx.internalAdapter.deleteUserSessions?.(clientUserId);
++      await ctx.internalAdapter.deleteUser?.(clientUserId);
++    } catch {
++      // The retainer is already gone from the books.
++    }
++    return { ok: true };
++  });
++
++export const clearClientPortals = createServerFn({ method: "POST" })
++  .middleware([authMiddleware])
++  .handler(async ({ context }): Promise<{ ok: true }> => {
++    const { getSql } = await import("@/lib/db");
++    const sql = await getSql();
++    const rows = await sql<{ client_user_id: string }>`
++      select client_user_id from client_portals where owner_user_id = ${context.userId}
++    `;
++    await sql`delete from client_portals where owner_user_id = ${context.userId}`;
++    const ctx = await authContext();
++    for (const row of rows) {
++      if (!row.client_user_id || row.client_user_id === context.userId) continue;
++      const still = await sql<{ client_user_id: string }>`
++        select client_user_id from client_portals where client_user_id = ${row.client_user_id}
++      `;
++      if (still.length) continue;
++      try {
++        await ctx.internalAdapter.deleteUserSessions?.(row.client_user_id);
++        await ctx.internalAdapter.deleteUser?.(row.client_user_id);
++      } catch {
++        // The portal link is already gone.
++      }
++    }
++    return { ok: true };
++  });
++
+ export const loadPortalSession = createServerFn({ method: "GET" })
+   .middleware([authMiddleware])
+   .handler(async ({ context }): Promise<{ portal: false } | { portal: true; retainerId: string; payload: string }> => {
+diff --git a/src/lib/store.ts b/src/lib/store.ts
+index 17ad147..69f5671 100644
+--- a/src/lib/store.ts
++++ b/src/lib/store.ts
+@@ -14,6 +14,9 @@ import {
+   validateEmployee,
+   withEmployeeNumbers,
+   seedBooks,
++  stripSample,
++  booksNeedEmptying,
++  emptyEnteredBooks,
+   uid,
+   VAT_RATE,
+   whtMonthlyThreshold,
+@@ -110,6 +113,7 @@ interface Actions {
+   receiveStock: (input: { itemId: string; date: string; quantity: number; unitCost: number; payFrom: string }) => string | null;
+   postPosSale: (input: { date: string; customer: string; customerId: string; customerPhone: string; customerEmail: string; customerAddress: string; payAccount: string; vatExclusive: boolean; lines: { itemId: string; quantity: number; price: number; serial: string; warranty: string }[] }) => string | null;
+   saveRetainer: (input: Omit<Retainer, "id" | "number"> & { id?: string }) => string | null;
++  removeRetainer: (id: string) => string | null;
+   billRetainer: (id: string, date: string) => string | null;
+   addTicket: (input: { retainerId: string; title: string; detail: string; priority: TicketPriority; channel: TicketChannel; inside: boolean; by: string }) => string | null;
+   setTicketStatus: (id: string, status: Ticket["status"], extra?: { waitingOn?: Ticket["waitingOn"]; assignee?: string }) => string | null;
+@@ -208,8 +212,9 @@ function restoreLook(company: CompanyProfile): CompanyProfile {
+ 
+ function mergeBooks(persisted: unknown, current: BooksState): BooksState {
+   const saved = (persisted ?? {}) as Partial<BooksState>;
++  if (booksNeedEmptying(saved)) return emptyEnteredBooks({ ...current, ...saved });
+   const cash = withCash(saved, current);
+-  return {
++  return stripSample({
+     ...current,
+     ...saved,
+     company: restoreLook({ ...COMPANY, ...(saved.company ?? {}) }),
+@@ -226,7 +231,7 @@ function mergeBooks(persisted: unknown, current: BooksState): BooksState {
+     jobs: saved.jobs ?? [],
+     sessionClientId: saved.sessionClientId ?? null,
+     posPrivilegeSplit: true,
+-  };
++  });
+ }
+ 
+ let applyingHosted = false;
+@@ -259,6 +264,7 @@ export function booksSnapshot(state: BooksState): BooksState {
+     privileges: state.privileges,
+     posPrivilegeSplit: state.posPrivilegeSplit,
+     deskPrivilegeReady: state.deskPrivilegeReady,
++    booksEpoch: state.booksEpoch,
+   };
+ }
+ 
+@@ -311,6 +317,7 @@ export const useBooks = create<BooksState & Actions>()(
+       signOut: () => set({ sessionUserId: null, sessionClientId: null }),
+       setAsOf: (asOf) => set({ asOf }),
+       addUser: (user) => {
++        if (!user.password.trim()) return "Enter a password.";
+         if (get().users.some((u) => u.email.toLowerCase() === user.email.toLowerCase())) {
+           return "That email is already on the directory.";
+         }
+@@ -952,6 +959,23 @@ export const useBooks = create<BooksState & Actions>()(
+         set({ retainers: [retainer, ...get().retainers] });
+         return null;
+       },
++      removeRetainer: (id) => {
++        const retainer = get().retainers.find((row) => row.id === id);
++        if (!retainer) return "That retainer was not found.";
++        const retainers = get().retainers.filter((row) => row.id !== id);
++        const tickets = get().tickets.filter((row) => row.retainerId !== id);
++        const partyUsed =
++          retainers.some((row) => row.partyId === retainer.partyId) ||
++          get().jobs.some((row) => row.partyId === retainer.partyId) ||
++          tickets.some((row) => row.partyId === retainer.partyId);
++        set({
++          retainers,
++          tickets,
++          parties: partyUsed ? get().parties : get().parties.filter((row) => row.id !== retainer.partyId),
++          sessionClientId: get().sessionClientId === id ? null : get().sessionClientId,
++        });
++        return null;
++      },
+       billRetainer: (id, date) => {
+         const retainer = get().retainers.find((row) => row.id === id);
+         const party = retainer && get().parties.find((row) => row.id === retainer.partyId);

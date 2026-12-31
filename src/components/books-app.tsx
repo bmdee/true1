@@ -305,7 +305,7 @@ function Login() {
                   className="flex items-center justify-between rounded-lg border border-line bg-surface px-3 py-2 text-left text-sm hover:border-forest"
                   onClick={() => {
                     setEmail(u.email);
-                    setPassword(u.email.toLowerCase() === ownerEmail?.toLowerCase() ? "" : "firstlight");
+                    setPassword("");
                   }}
                 >
                   <span>{u.name}</span>
@@ -377,7 +377,7 @@ function Shell() {
         <header className="flex items-center justify-between gap-3 border-b border-line bg-surface px-4 py-3">
           <button className="btn-ghost lg:hidden" onClick={() => setOpen((v) => !v)}>Menu</button>
           <div className="min-w-0">
-            <p className="truncate text-sm font-medium">{company.name}</p>
+            <p className="truncate text-sm font-medium">{company.name || "Your business"}</p>
             <p className="text-xs text-muted">Base currency {company.currency} · TIN {company.tin || "not set"} · {hostNote}</p>
           </div>
           <div className="flex items-center gap-2">
@@ -2004,7 +2004,7 @@ function UsersPage({ role }: { role: Role }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [userRole, setUserRole] = useState<Role>("bookkeeper");
-  const [password, setPassword] = useState("firstlight");
+  const [password, setPassword] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   if (!can(role, "users")) {
     return (
@@ -2039,7 +2039,7 @@ function UsersPage({ role }: { role: Role }) {
             {(Object.keys(ROLE_LABEL) as Role[]).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
           </select>
         </label>
-        <label className="text-sm">Temporary password<input className="field mt-1" value={password} onChange={(e) => setPassword(e.target.value)} /></label>
+        <label className="text-sm">Temporary password<input className="field mt-1" required value={password} onChange={(e) => setPassword(e.target.value)} /></label>
         <button className="btn-primary sm:col-span-2" type="submit">Create user</button>
         {msg && <p className="text-sm sm:col-span-2">{msg}</p>}
       </form>

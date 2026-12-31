@@ -12,6 +12,8 @@ type AuthContext = {
     updatePassword: (userId: string, password: string) => Promise<void>;
     updateUser: (userId: string, data: { email?: string; name?: string }) => Promise<unknown>;
     findAccounts: (userId: string) => Promise<{ providerId: string }[]>;
+    deleteUser?: (userId: string) => Promise<void>;
+    deleteUserSessions?: (userId: string) => Promise<void>;
   };
 };
 
@@ -101,6 +103,66 @@ export const publishClientPortal = createServerFn({ method: "POST" })
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : "Could not enable that sign-in." };
     }
+  });
+
+export const revokeClientPortal = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator((data: { retainerId: string }) => {
+    const retainerId = data?.retainerId?.trim() ?? "";
+    if (!retainerId) throw new Error("That retainer was not found.");
+    return { retainerId };
+  })
+  .handler(async ({ context, data }): Promise<{ ok: true }> => {
+    const { getSql } = await import("@/lib/db");
+    const sql = await getSql();
+    const rows = await sql<{ client_user_id: string }>`
+      select client_user_id from client_portals
+      where owner_user_id = ${context.userId} and retainer_id = ${data.retainerId}
+    `;
+    await sql`
+      delete from client_portals
+      where owner_user_id = ${context.userId} and retainer_id = ${data.retainerId}
+    `;
+    const clientUserId = rows[0]?.client_user_id;
+    if (!clientUserId || clientUserId === context.userId) return { ok: true };
+    const still = await sql<{ client_user_id: string }>`
+      select client_user_id from client_portals where client_user_id = ${clientUserId}
+    `;
+    if (still.length) return { ok: true };
+    try {
+      const ctx = await authContext();
+      await ctx.internalAdapter.deleteUserSessions?.(clientUserId);
+      await ctx.internalAdapter.deleteUser?.(clientUserId);
+    } catch {
+      // The retainer is already gone from the books.
+    }
+    return { ok: true };
+  });
+
+export const clearClientPortals = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }): Promise<{ ok: true }> => {
+    const { getSql } = await import("@/lib/db");
+    const sql = await getSql();
+    const rows = await sql<{ client_user_id: string }>`
+      select client_user_id from client_portals where owner_user_id = ${context.userId}
+    `;
+    await sql`delete from client_portals where owner_user_id = ${context.userId}`;
+    const ctx = await authContext();
+    for (const row of rows) {
+      if (!row.client_user_id || row.client_user_id === context.userId) continue;
+      const still = await sql<{ client_user_id: string }>`
+        select client_user_id from client_portals where client_user_id = ${row.client_user_id}
+      `;
+      if (still.length) continue;
+      try {
+        await ctx.internalAdapter.deleteUserSessions?.(row.client_user_id);
+        await ctx.internalAdapter.deleteUser?.(row.client_user_id);
+      } catch {
+        // The portal link is already gone.
+      }
+    }
+    return { ok: true };
   });
 
 export const loadPortalSession = createServerFn({ method: "GET" })

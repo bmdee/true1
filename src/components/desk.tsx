@@ -18,7 +18,7 @@ import {
 import { can, naira, uid, type Role } from "@/lib/ledger";
 import { useBooks } from "@/lib/store";
 import { signOut as leaveAccount } from "@/lib/auth/client";
-import { publishClientPortal } from "@/lib/portal";
+import { publishClientPortal, revokeClientPortal } from "@/lib/portal";
 
 const JOB_FLOW: JobStatus[] = ["requested", "survey", "quoted", "accepted", "scheduled", "on-site", "completed"];
 
@@ -328,6 +328,7 @@ function Retainers() {
   const addParty = useBooks((s) => s.addParty);
   const updateParty = useBooks((s) => s.updateParty);
   const saveRetainer = useBooks((s) => s.saveRetainer);
+  const removeRetainer = useBooks((s) => s.removeRetainer);
   const billRetainer = useBooks((s) => s.billRetainer);
   const customers = parties.filter((party) => party.kind === "customer");
   const [editing, setEditing] = useState<string | null>(null);
@@ -502,6 +503,24 @@ function Retainers() {
             </div>
             <div className="flex flex-wrap gap-2">
               <button className="btn-ghost" type="button" onClick={() => edit(retainer)}>Edit</button>
+              <button
+                className="btn-ghost"
+                type="button"
+                onClick={() => {
+                  const label = party?.name ?? retainer.number;
+                  if (!window.confirm(`Remove ${label}? The retainer and its client sign-in will be deleted.`)) return;
+                  const err = removeRetainer(retainer.id);
+                  if (err) {
+                    setMsg(err);
+                    return;
+                  }
+                  if (editing === retainer.id) resetForm();
+                  void revokeClientPortal({ data: { retainerId: retainer.id } });
+                  setMsg(`${label} was removed.`);
+                }}
+              >
+                Remove
+              </button>
               {retainer.status === "active" && (
                 <button className="btn-primary" type="button" onClick={() => setMsg(billRetainer(retainer.id, new Date().toISOString().slice(0, 10)) ?? `Invoiced. Next period starts ${addCycle(retainer.nextBill, retainer.cycle)}.`)}>Raise this period</button>
               )}

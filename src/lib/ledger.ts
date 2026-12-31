@@ -414,6 +414,8 @@ export interface BooksState {
   privileges: PrivilegeMap;
   posPrivilegeSplit: boolean;
   deskPrivilegeReady: boolean;
+  /** Bumped when entered figures are wiped. Older copies are emptied once. */
+  booksEpoch: string;
 }
 
 export const MODULES = [
@@ -665,23 +667,102 @@ const ACCOUNTS: Account[] = [
   { code: "5300", name: "Cost of sales", type: "expense" },
 ];
 
+const SAMPLE_EMAILS = new Set([
+  "amaka@firstlight.ng",
+  "tunde@firstlight.ng",
+  "ngozi@firstlight.ng",
+  "ibrahim@firstlight.ng",
+  "adaeze@firstlight.ng",
+  "audit@firstlight.ng",
+]);
+
+const SAMPLE_NOTE_IDS = new Set(["n1", "n2", "n3", "n4"]);
+
+/** Copies from before this date are emptied once, including invoices and retainers. */
+export const BOOKS_EPOCH = "2026-12-31-empty";
+
+export function booksNeedEmptying(saved: Partial<BooksState> | null | undefined) {
+  return saved?.booksEpoch !== BOOKS_EPOCH;
+}
+
+/** Blank ledger. The signed-in owner stays so the same account can start again. */
+export function emptyEnteredBooks(previous: Partial<BooksState> | null | undefined): BooksState {
+  const next = seedBooks();
+  const owner = previous?.users?.find(
+    (user) => user.id === previous.sessionUserId && user.email && !SAMPLE_EMAILS.has(user.email.trim().toLowerCase()),
+  );
+  return {
+    ...next,
+    booksEpoch: BOOKS_EPOCH,
+    users: owner ? [owner] : [],
+    sessionUserId: owner?.id ?? null,
+    sessionClientId: null,
+  };
+}
+
+function todayISO() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+/** Identity fields left blank so a real business is typed in, not the demo company. */
+export function blankCompany(): CompanyProfile {
+  return {
+    ...DEFAULT_COMPANY,
+    name: "",
+    tradingName: "",
+    address: "",
+    city: "",
+    state: "",
+    phone: "",
+    email: "",
+    website: "",
+    tin: "",
+    rcNumber: "",
+    vatTin: "",
+  };
+}
+
+export function isSampleCompany(company: Partial<CompanyProfile> | null | undefined) {
+  if (!company) return false;
+  return company.name === DEFAULT_COMPANY.name && (company.tin === DEFAULT_COMPANY.tin || company.email === DEFAULT_COMPANY.email);
+}
+
+export function containsSample(saved: Partial<BooksState> | null | undefined) {
+  if (!saved) return false;
+  if (isSampleCompany(saved.company)) return true;
+  if (saved.users?.some((user) => SAMPLE_EMAILS.has(user.email.trim().toLowerCase()))) return true;
+  if (saved.notes?.some((note) => SAMPLE_NOTE_IDS.has(note.id))) return true;
+  return false;
+}
+
+/** Drop the fictional staff, notes and company. Posted figures and real names stay. */
+export function stripSample(state: BooksState): BooksState {
+  const users = state.users.filter((user) => !SAMPLE_EMAILS.has(user.email.trim().toLowerCase()));
+  const notes = state.notes.filter((note) => !SAMPLE_NOTE_IDS.has(note.id));
+  const company = isSampleCompany(state.company) ? blankCompany() : state.company;
+  const idle = state.journals.length === 0 && state.invoices.length === 0 && state.parties.length === 0;
+  const sessionUserId = users.some((user) => user.id === state.sessionUserId) ? state.sessionUserId : null;
+  return {
+    ...state,
+    users,
+    notes,
+    company,
+    sessionUserId,
+    asOf: idle && state.asOf === "2026-12-23" ? todayISO() : state.asOf,
+  };
+}
+
 export function seedBooks(): BooksState {
+  const today = todayISO();
   return {
     sessionUserId: null,
     sessionClientId: null,
-    asOf: "2026-12-23",
-    company: { ...DEFAULT_COMPANY },
+    asOf: today,
+    company: blankCompany(),
     privileges: defaultPrivileges(),
     posPrivilegeSplit: true,
     deskPrivilegeReady: true,
-    users: [
-      { id: "u-admin", name: "Amaka Okonkwo", email: "amaka@firstlight.ng", role: "administrator", active: true, password: "firstlight" },
-      { id: "u-acc", name: "Tunde Bakare", email: "tunde@firstlight.ng", role: "accountant", active: true, password: "firstlight" },
-      { id: "u-book", name: "Ngozi Eze", email: "ngozi@firstlight.ng", role: "bookkeeper", active: true, password: "firstlight" },
-      { id: "u-pay", name: "Ibrahim Sule", email: "ibrahim@firstlight.ng", role: "payroll", active: true, password: "firstlight" },
-      { id: "u-emp", name: "Adaeze Nwosu", email: "adaeze@firstlight.ng", role: "employee", active: true, password: "firstlight" },
-      { id: "u-view", name: "External Auditor", email: "audit@firstlight.ng", role: "viewer", active: true, password: "firstlight" },
-    ],
+    users: [],
     accounts: ACCOUNTS,
     banks: [
       {
@@ -692,7 +773,7 @@ export function seedBooks(): BooksState {
         accountCode: "1020",
         kind: "cash",
         clearedKeys: [],
-        statementDate: "2026-12-23",
+        statementDate: today,
         statementBalance: 0,
       },
     ],
@@ -706,13 +787,9 @@ export function seedBooks(): BooksState {
     retainers: [],
     tickets: [],
     jobs: [],
-    notes: [
-      { id: "n1", title: "1. Reporting entity", body: "These books are the management accounts of Firstlight Systems & Solutions, a Nigerian company providing systems implementation and support. The presentation currency is the Naira." },
-      { id: "n2", title: "2. Basis of preparation", body: "Figures are prepared on the accrual basis using double-entry. Revenue is recognised when the service is invoiced. This workspace is a working ledger, not a substitute for audited financial statements." },
-      { id: "n3", title: "3. Tax", body: "VAT is modelled at 7.5%, with standard, zero-rated and exempt classes. From 1 January 2027 the monthly withholding-tax threshold for a qualifying small company paying a supplier with a valid TIN rises from ₦2 million to ₦8 million. PAYE uses a working band model (first ₦800,000 at nil, top rate 25%). Confirm rates against the gazetted Nigeria Tax Act schedules before filing." },
-      { id: "n4", title: "4. Property, plant and equipment", body: "Assets are carried at cost less straight-line depreciation over useful life, with residual value where stated. Depreciation is posted monthly to the ledger." },
-    ],
+    notes: [],
     journals: [],
+    booksEpoch: BOOKS_EPOCH,
   };
 }
 

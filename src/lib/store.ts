@@ -14,6 +14,9 @@ import {
   validateEmployee,
   withEmployeeNumbers,
   seedBooks,
+  stripSample,
+  booksNeedEmptying,
+  emptyEnteredBooks,
   uid,
   VAT_RATE,
   whtMonthlyThreshold,
@@ -110,6 +113,7 @@ interface Actions {
   receiveStock: (input: { itemId: string; date: string; quantity: number; unitCost: number; payFrom: string }) => string | null;
   postPosSale: (input: { date: string; customer: string; customerId: string; customerPhone: string; customerEmail: string; customerAddress: string; payAccount: string; vatExclusive: boolean; lines: { itemId: string; quantity: number; price: number; serial: string; warranty: string }[] }) => string | null;
   saveRetainer: (input: Omit<Retainer, "id" | "number"> & { id?: string }) => string | null;
+  removeRetainer: (id: string) => string | null;
   billRetainer: (id: string, date: string) => string | null;
   addTicket: (input: { retainerId: string; title: string; detail: string; priority: TicketPriority; channel: TicketChannel; inside: boolean; by: string }) => string | null;
   setTicketStatus: (id: string, status: Ticket["status"], extra?: { waitingOn?: Ticket["waitingOn"]; assignee?: string }) => string | null;
@@ -208,8 +212,9 @@ function restoreLook(company: CompanyProfile): CompanyProfile {
 
 function mergeBooks(persisted: unknown, current: BooksState): BooksState {
   const saved = (persisted ?? {}) as Partial<BooksState>;
+  if (booksNeedEmptying(saved)) return emptyEnteredBooks({ ...current, ...saved });
   const cash = withCash(saved, current);
-  return {
+  return stripSample({
     ...current,
     ...saved,
     company: restoreLook({ ...COMPANY, ...(saved.company ?? {}) }),
@@ -226,7 +231,7 @@ function mergeBooks(persisted: unknown, current: BooksState): BooksState {
     jobs: saved.jobs ?? [],
     sessionClientId: saved.sessionClientId ?? null,
     posPrivilegeSplit: true,
-  };
+  });
 }
 
 let applyingHosted = false;
@@ -259,6 +264,7 @@ export function booksSnapshot(state: BooksState): BooksState {
     privileges: state.privileges,
     posPrivilegeSplit: state.posPrivilegeSplit,
     deskPrivilegeReady: state.deskPrivilegeReady,
+    booksEpoch: state.booksEpoch,
   };
 }
 
@@ -311,6 +317,7 @@ export const useBooks = create<BooksState & Actions>()(
       signOut: () => set({ sessionUserId: null, sessionClientId: null }),
       setAsOf: (asOf) => set({ asOf }),
       addUser: (user) => {
+        if (!user.password.trim()) return "Enter a password.";
         if (get().users.some((u) => u.email.toLowerCase() === user.email.toLowerCase())) {
           return "That email is already on the directory.";
         }
@@ -950,6 +957,23 @@ export const useBooks = create<BooksState & Actions>()(
           hours: input.hours.trim() || "Monday to Friday, 08:00–17:00 WAT",
         };
         set({ retainers: [retainer, ...get().retainers] });
+        return null;
+      },
+      removeRetainer: (id) => {
+        const retainer = get().retainers.find((row) => row.id === id);
+        if (!retainer) return "That retainer was not found.";
+        const retainers = get().retainers.filter((row) => row.id !== id);
+        const tickets = get().tickets.filter((row) => row.retainerId !== id);
+        const partyUsed =
+          retainers.some((row) => row.partyId === retainer.partyId) ||
+          get().jobs.some((row) => row.partyId === retainer.partyId) ||
+          tickets.some((row) => row.partyId === retainer.partyId);
+        set({
+          retainers,
+          tickets,
+          parties: partyUsed ? get().parties : get().parties.filter((row) => row.id !== retainer.partyId),
+          sessionClientId: get().sessionClientId === id ? null : get().sessionClientId,
+        });
         return null;
       },
       billRetainer: (id, date) => {

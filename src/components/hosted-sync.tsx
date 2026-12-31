@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { loadHostedBooks, saveHostedBooks } from "@/lib/hosted-books";
-import { savePortalBooks } from "@/lib/portal";
+import { clearClientPortals, savePortalBooks } from "@/lib/portal";
 import { booksSnapshot, hostedApplyInProgress, replaceBooks, useBooks } from "@/lib/store";
-import type { BooksState } from "@/lib/ledger";
+import { booksNeedEmptying, emptyEnteredBooks, type BooksState } from "@/lib/ledger";
 
 type HostPhase = "loading" | "saving" | "saved" | "local" | "error";
 
@@ -26,10 +26,21 @@ export function HostedSync() {
       try {
         const remote = await loadHostedBooks();
         if (stop) return;
-        if (remote.found) replaceBooks(JSON.parse(remote.payload) as Partial<BooksState>);
+        const parsed = remote.found ? (JSON.parse(remote.payload) as Partial<BooksState>) : null;
+        const stale = !parsed || booksNeedEmptying(parsed);
+        if (stale) {
+          replaceBooks(emptyEnteredBooks(parsed ?? useBooks.getState()));
+          try {
+            await clearClientPortals();
+          } catch {
+            // The ledger is still emptied below if the portal cleanup cannot run.
+          }
+        } else if (parsed) {
+          replaceBooks(parsed);
+        }
         const snap = JSON.stringify(booksSnapshot(useBooks.getState()));
         last = snap;
-        if (!remote.found) {
+        if (!remote.found || stale) {
           const saved = await saveHostedBooks({ data: { payload: snap } });
           if (!saved.ok) throw new Error(saved.error);
         }

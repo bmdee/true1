@@ -1528,7 +1528,11 @@ function Reports({ role }: { role: Role }) {
             rows: fixedAssets.length
               ? fixedAssets.map((asset) => {
                   const depreciation = assetDepreciation(asset, asOf);
-                  return { label: `${asset.name} · cost ${naira(asset.cost)} · depreciation ${naira(depreciation)}`, value: naira(asset.cost - depreciation) };
+                  return {
+                    label: asset.name,
+                    detail: `Cost ${naira(asset.cost)} · Depreciation ${naira(depreciation)}`,
+                    value: naira(asset.cost - depreciation),
+                  };
                 })
               : [{ label: "No fixed assets yet.", value: "" }],
           }]}

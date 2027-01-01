@@ -679,7 +679,7 @@ const SAMPLE_EMAILS = new Set([
 const SAMPLE_NOTE_IDS = new Set(["n1", "n2", "n3", "n4"]);
 
 /** Copies from before this date are emptied once, including invoices and retainers. */
-export const BOOKS_EPOCH = "2026-12-31-empty";
+export const BOOKS_EPOCH = "2027-01-01-empty";
 
 export function booksNeedEmptying(saved: Partial<BooksState> | null | undefined) {
   return saved?.booksEpoch !== BOOKS_EPOCH;

@@ -1816,6 +1816,31 @@ function SettingsPage({ role }: { role: Role }) {
   const set = <K extends keyof CompanyProfile>(key: K, value: CompanyProfile[K]) =>
     setDraft((d) => ({ ...d, [key]: value }));
   const months = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const colour = (value: string, fallback: string) => (/^#[0-9a-fA-F]{6}$/.test(value) ? value : fallback);
+
+  function saveDetails() {
+    if (!draft.name.trim()) {
+      setMsg("Enter the legal name, then press Save again.");
+      return;
+    }
+    const email = draft.email.trim();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      setMsg("The email is not valid. Correct it, or clear it, then press Save again.");
+      return;
+    }
+    updateCompany({
+      ...draft,
+      name: draft.name.trim(),
+      email,
+      accent: colour(draft.accent, DEFAULT_COMPANY.accent),
+      accentSoft: colour(draft.accentSoft, DEFAULT_COMPANY.accentSoft),
+      accentLink: colour(draft.accentLink, DEFAULT_COMPANY.accentLink),
+      lineColor: colour(draft.lineColor, DEFAULT_COMPANY.lineColor),
+      modules: modulesOf(draft),
+      stockItems: modulesOf(draft).inventory,
+    });
+    setMsg("Business details saved. Statements and the header now use them.");
+  }
 
   return (
     <section className="space-y-4">
@@ -1829,26 +1854,22 @@ function SettingsPage({ role }: { role: Role }) {
       {editable && <HostedBackup onMessage={setMsg} />}
       <form
         className="space-y-4"
+        noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          if (!draft.name.trim()) {
-            setMsg("Enter the legal name.");
-            return;
-          }
-          updateCompany({ ...draft, modules: modulesOf(draft), stockItems: modulesOf(draft).inventory });
-          setMsg("Business details saved. Statements and the header now use them.");
+          saveDetails();
         }}
       >
         <fieldset className="card grid gap-3 sm:grid-cols-2" disabled={!editable}>
           <legend className="px-1 text-xs tracking-wide uppercase text-muted">Business</legend>
           <label className="text-sm sm:col-span-2">Legal name
-            <input className="field mt-1" value={draft.name} onChange={(e) => set("name", e.target.value)} required />
+            <input className="field mt-1" value={draft.name} onChange={(e) => set("name", e.target.value)} />
           </label>
           <label className="text-sm">Trading name
             <input className="field mt-1" value={draft.tradingName} onChange={(e) => set("tradingName", e.target.value)} />
           </label>
           <label className="text-sm">Email
-            <input className="field mt-1" type="email" value={draft.email} onChange={(e) => set("email", e.target.value)} />
+            <input className="field mt-1" type="text" inputMode="email" autoComplete="email" value={draft.email} onChange={(e) => set("email", e.target.value)} />
           </label>
           <label className="text-sm sm:col-span-2">Street address
             <input className="field mt-1" value={draft.address} onChange={(e) => set("address", e.target.value)} />
@@ -1936,16 +1957,16 @@ function SettingsPage({ role }: { role: Role }) {
             </select>
           </label>
           <label className="text-sm">Primary colour
-            <input className="field mt-1 h-11" type="color" value={draft.accent} onChange={(e) => set("accent", e.target.value)} />
+            <input className="field mt-1 h-11" type="color" value={colour(draft.accent, DEFAULT_COMPANY.accent)} onChange={(e) => set("accent", e.target.value)} />
           </label>
           <label className="text-sm">Secondary colour
-            <input className="field mt-1 h-11" type="color" value={draft.accentSoft} onChange={(e) => set("accentSoft", e.target.value)} />
+            <input className="field mt-1 h-11" type="color" value={colour(draft.accentSoft, DEFAULT_COMPANY.accentSoft)} onChange={(e) => set("accentSoft", e.target.value)} />
           </label>
           <label className="text-sm">Link colour
-            <input className="field mt-1 h-11" type="color" value={draft.accentLink} onChange={(e) => set("accentLink", e.target.value)} />
+            <input className="field mt-1 h-11" type="color" value={colour(draft.accentLink, DEFAULT_COMPANY.accentLink)} onChange={(e) => set("accentLink", e.target.value)} />
           </label>
           <label className="text-sm">Line colour
-            <input className="field mt-1 h-11" type="color" value={draft.lineColor} onChange={(e) => set("lineColor", e.target.value)} />
+            <input className="field mt-1 h-11" type="color" value={colour(draft.lineColor, DEFAULT_COMPANY.lineColor)} onChange={(e) => set("lineColor", e.target.value)} />
           </label>
           <div className="text-sm sm:col-span-2">
             Logo
@@ -1968,8 +1989,8 @@ function SettingsPage({ role }: { role: Role }) {
             ) : <p className="mt-2 text-muted">PNG or JPG. It is stored with these books and shown in the sidebar.</p>}
           </div>
         </fieldset>
-        {editable && <button className="btn-primary" type="submit">Save business details</button>}
-        {msg && <p className="text-sm">{msg}</p>}
+        {msg && <p className="text-sm font-medium" role="status">{msg}</p>}
+        {editable && <button className="btn-primary" type="button" onClick={saveDetails}>Save business details</button>}
       </form>
       {editable && <RolesAndPrivileges onMessage={setMsg} />}
     </section>
